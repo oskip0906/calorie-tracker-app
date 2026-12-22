@@ -8,10 +8,13 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { applyCookies, cookie } from "../helpers.mjs";
 
 test("hosted entry directly imports Express in source and at runtime", async () => {
-  for (const path of ["../../src/index.ts", "../../dist/index.js"]) {
+  for (const path of ["../../server.js", "../../src/index.ts", "../../dist/index.js"]) {
     const entry = await readFile(new URL(path, import.meta.url), "utf8");
     assert.match(entry, /^import express from ["']express["']/m);
   }
+  const { default: entry } = await import("../../server.js");
+  const { default: app } = await import("../../dist/index.js");
+  assert.strictEqual(entry, app);
 });
 
 test("inspection sees every API route without settings, but requests fail closed", async (t) => {
