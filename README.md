@@ -84,9 +84,11 @@ Use the server environment variables in [the example](.env.example). Never put t
 
 ### Session renewal
 
-The server keeps the ID and refresh tokens in an encrypted, HttpOnly, SameSite=Strict cookie. Hosted cookies also require HTTPS. The server renews a token close to expiry or when you return after expiry. It checks the new signature, issuer, audience and original account before sending the ID token to the gateway. It keeps the previous refresh token if the provider omits a replacement. An open draft stays on screen during successful renewal. The app never replays a meal write to recover a session.
+The server stores the ID and refresh tokens in an encrypted cookie specific to each login. A separate encrypted cookie identifies the active login. Both are HttpOnly and SameSite=Strict, and hosted cookies also require HTTPS. Only sign-in sets the active login, so a late renewal cannot undo sign-out or replace a newer account.
 
-The cookie lasts up to 30 days from sign-in or the last successful renewal. Without a refresh token the session ends with the ID token or after an hour, whichever comes first. If renewal fails or the account changes, the app closes the private view and asks you to sign in again. **Sign out** clears this browser’s app session. Your provider session and MCP grants stay active.
+The server renews a token close to expiry or when you return after expiry. It checks the new signature, issuer, audience and original account before sending the ID token to the gateway. It keeps the previous refresh token if the provider omits a replacement. An open draft stays on screen during successful renewal. The app never replays a meal write to recover a session.
+
+A login lasts up to 30 days from sign-in. Without a refresh token the session ends with the ID token or after an hour, whichever comes first. If renewal fails or the account changes, the app closes the private view and asks you to sign in again. **Sign out** clears this browser’s app session. Your provider session and MCP grants stay active.
 
 ## Run checks
 

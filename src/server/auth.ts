@@ -7,7 +7,9 @@ import type { Settings } from "./config.js";
 const now = () => Math.floor(Date.now() / 1000);
 const renewalLifetime = 30 * 86400;
 type Login = { verifier: string; state: string; nonce: string };
-type Session = {
+type Binding = { sid: string };
+type Session = Binding & {
+  exp: number;
   token: string;
   tokenExpires: number;
   renewAt: number;
@@ -54,13 +56,14 @@ export function installAuth(app: Express, settings: Settings) {
   const origin = settings.APP_ORIGIN;
   const callback = origin + "/api/callback";
   const secure = origin.startsWith("https:");
+  const prefix = (secure ? "__Host-" : "") + "tracker-";
   const key = Buffer.from(settings.SESSION_KEY, "hex");
   const context = JSON.stringify([origin, settings.OIDC_ISSUER, settings.OIDC_CLIENT_ID]);
 
   // Stateless encrypted cookies work across instances. Keep the login transaction
   // separate so only it needs to travel on a cross-site callback.
-  function cookie<T extends Login | Session>(purpose: string, sameSite: "strict" | "lax") {
-    const name = (secure ? "__Host-" : "") + "tracker-" + purpose;
+  function cookie<T extends Login | Binding>(purpose: string, sameSite: "strict" | "lax") {
+    const name = prefix + purpose;
     const options = { httpOnly: true, secure, sameSite, path: "/" };
     return {
       async set(res: Response, data: T, exp: number) {
@@ -95,7 +98,25 @@ export function installAuth(app: Express, settings: Settings) {
     };
   }
   const transaction = cookie<Login>("login", "lax");
-  const session = cookie<Session>("session", "strict");
+  // Only sign-in establishes the active login. A late refresh can update its
+  // own tokens, but cannot recreate this binding or overwrite another login.
+  const binding = cookie<Binding>("session", "strict");
+  const credentials = (sid: string) => cookie<Session>("tokens-" + sid, "strict");
+  async function readSession(req: Request, cleanup?: Response) {
+    const active = await binding.get(req);
+    if (cleanup) {
+      // Strict cookies may be absent on the cross-site sign-in callback.
+      // Discard leftover credentials when the app checks access on return.
+      const start = prefix + "tokens-";
+      for (const pair of req.headers.cookie?.split(/;\s*/) ?? []) {
+        if (!pair.startsWith(start)) continue;
+        const sid = pair.slice(start.length, pair.indexOf("="));
+        if (sid !== active?.sid && /^[0-9a-f]{32}$/.test(sid)) credentials(sid).clear(cleanup);
+      }
+    }
+    if (active?.sid) return credentials(active.sid).get(req);
+  }
+
   let discovery: Promise<oidc.Configuration> | undefined;
   function provider() {
     return (discovery ??= discover(settings).catch((error) => {
@@ -122,8 +143,11 @@ export function installAuth(app: Express, settings: Settings) {
     )
       throw Error();
     const refresh = tokens.refresh_token ?? previous?.refresh;
-    const tokenExpires = Math.min(claims.exp, time + (refresh ? renewalLifetime : 3600));
+    const exp = previous?.exp ?? (refresh ? time + renewalLifetime : Math.min(claims.exp, time + 3600));
+    const tokenExpires = Math.min(claims.exp, exp);
     return {
+      sid: previous?.sid ?? randomBytes(16).toString("hex"),
+      exp,
       token: tokens.id_token,
       tokenExpires,
       // Don't immediately refresh a newly issued, short-lived token.
@@ -136,8 +160,7 @@ export function installAuth(app: Express, settings: Settings) {
   }
 
   function save(res: Response, current: Session) {
-    const expires = current.refresh ? now() + renewalLifetime : current.tokenExpires;
-    return session.set(res, current, expires);
+    return credentials(current.sid).set(res, current, current.exp);
   }
 
   // Share only an in-flight exchange for this login. Each caller still checks
@@ -160,7 +183,7 @@ export function installAuth(app: Express, settings: Settings) {
       await save(res, next);
       return next;
     } catch {
-      session.clear(res);
+      credentials(current.sid).clear(res);
       return;
     }
   }
@@ -217,7 +240,9 @@ export function installAuth(app: Express, settings: Settings) {
         pkceCodeVerifier: login.verifier,
         idTokenExpected: true,
       });
-      await save(res, identity(tokens, login.nonce));
+      const current = identity(tokens, login.nonce);
+      await save(res, current);
+      await binding.set(res, { sid: current.sid }, current.exp);
       res.redirect(303, "/");
     } catch {
       res.redirect(303, "/?signin=failed");
@@ -225,7 +250,7 @@ export function installAuth(app: Express, settings: Settings) {
   });
 
   app.get("/api/session", async (req, res) => {
-    const stored = await session.get(req);
+    const stored = await readSession(req, res);
     const current = stored && (await fresh(res, stored));
     res.json(
       current
@@ -239,7 +264,7 @@ export function installAuth(app: Express, settings: Settings) {
   });
 
   async function authenticate(req: Request, res: Response) {
-    const current = await session.get(req);
+    const current = await readSession(req);
     if (!current) {
       res.status(401).json({ error: "unauthorized" });
       return;
@@ -259,12 +284,14 @@ export function installAuth(app: Express, settings: Settings) {
 
   app.post("/api/logout", async (req, res) => {
     // Sign-out must always work, even when the provider is unavailable.
-    if (!(await authenticate(req, res))) return;
+    const current = await authenticate(req, res);
+    if (!current) return;
     if (!req.body || Array.isArray(req.body) || Object.keys(req.body).length) {
       res.status(400).json({ error: "invalid" });
       return;
     }
-    session.clear(res);
+    binding.clear(res);
+    credentials(current.sid).clear(res);
     transaction.clear(res);
     res.json({ ok: true });
   });
@@ -287,7 +314,7 @@ export function installAuth(app: Express, settings: Settings) {
       clear() {
         // A rejected browser request must not also send a renewed credential.
         res.removeHeader("Set-Cookie");
-        session.clear(res);
+        credentials(current.sid).clear(res);
       },
     };
   };

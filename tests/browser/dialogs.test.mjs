@@ -18,12 +18,10 @@ async function journal(t, width, seed = false, options) {
   const page = await chrome(t);
   const { send, run, until, size } = page;
   await size(width, width < 600 ? 800 : 900);
-  await send("Network.setCookie", {
-    url: origin,
-    name: "tracker-session",
-    value: db.headers.Cookie.slice("tracker-session=".length),
-    httpOnly: true,
-  });
+  for (const pair of db.headers.Cookie.split("; ")) {
+    const [name, value] = pair.split("=");
+    await send("Network.setCookie", { url: origin, name, value, httpOnly: true });
+  }
   await send("Page.navigate", { url: origin });
   await until("document.querySelector('#add:enabled')");
   async function fill(id, text) {

@@ -4,7 +4,7 @@ import { get } from "node:http";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { cookie } from "../helpers.mjs";
+import { applyCookies, cookie } from "../helpers.mjs";
 
 async function hosted(t, issuer, refresh) {
   const origin = "https://tracker.invalid";
@@ -107,8 +107,9 @@ async function hosted(t, issuer, refresh) {
   const cookies = result.headers.getSetCookie().join(" ");
   assert.match(cookies, /HttpOnly; Secure; SameSite=Strict/);
   assert.doesNotMatch(cookies, /Domain=/i);
-  const session = cookie(result, "__Host-tracker-session");
-  assert.ok(session);
+  const session = applyCookies(result);
+  assert.ok(cookie(result, "__Host-tracker-session"));
+  assert.match(cookies, /__Host-tracker-tokens-[0-9a-f]{32}=/);
   const info = JSON.parse((await first("/api/session", session)).body);
   assert.equal(info.authenticated, true);
   assert.ok(Date.parse(info.expires_at) <= Date.now() + 3600000);
@@ -145,7 +146,8 @@ test("Google requests offline access and retains an unrotated refresh token acro
     assert.equal(renewed.csrf, info.csrf);
     assert.ok(Date.parse(renewed.expires_at) > Date.now());
     assert.match(result.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
-    current = cookie(result, "__Host-tracker-session");
+    assert.equal(cookie(result, "__Host-tracker-session"), undefined);
+    current = applyCookies(result, current);
     assert.ok(current && !current.includes(refresh) && !result.body.includes(refresh));
   }
   process.env.OIDC_CLIENT_ID = "another-app";

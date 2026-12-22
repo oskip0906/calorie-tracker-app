@@ -87,6 +87,8 @@ test("session cookies, same-origin JSON, CSRF and browser/agent separation", asy
   assert.match(a.info.csrf, /^[a-f0-9]{64}$/);
   assert.match(a.response.headers.get("set-cookie"), /HttpOnly; SameSite=Strict/);
   assert.ok(!a.headers.Cookie.includes(a.info.csrf));
+  const proof = (user) => user.headers.Cookie.split("; ").find((s) => s.startsWith("tracker-tokens-"));
+  const renamed = proof(a).split("=")[0] + "=" + proof(b).split("=")[1];
   const post = (path, edits = {}, body = "{}") => {
     const headers = new Headers(a.headers);
     for (const [key, value] of Object.entries(edits)) value ? headers.set(key, value) : headers.delete(key);
@@ -104,6 +106,9 @@ test("session cookies, same-origin JSON, CSRF and browser/agent separation", asy
     for (const Cookie of [
       null,
       "tracker-session=invalid",
+      ...a.headers.Cookie.split("; "),
+      a.headers.Cookie.replace(proof(a), proof(b)),
+      a.headers.Cookie.replace(proof(a), renamed),
       a.headers.Cookie + "x",
       a.headers.Cookie + "; " + b.headers.Cookie,
     ])

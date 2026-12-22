@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { startDisposable } from "../../scripts/disposable.mjs";
-import { browserFlow, cookie } from "../helpers.mjs";
+import { applyCookies, browserFlow, cookie } from "../helpers.mjs";
 import { openJournal } from "./journal.mjs";
 
 async function adapter(t, origin) {
@@ -115,6 +115,7 @@ test("disposable gateway browser and agent smoke", async (t) => {
   const logout = await fetch(origin + "/api/logout", { method: "POST", headers: alice.headers, body: "{}" });
   assert.equal(logout.status, 200);
   assert.equal(cookie(logout, "tracker-session"), "tracker-session=");
+  assert.equal(applyCookies(logout, alice.headers.Cookie), "");
   const returning = await signIn("fresh-1");
   assert.equal((await returning("history", range)).days[0].count, 23);
 });
@@ -140,11 +141,12 @@ test("disposable issuer renews an expired session, then refuses the next grant",
   const info = await renewed.json();
   assert.equal(info.csrf, alice.info.csrf);
   assert.ok(Date.parse(info.expires_at) > Date.now());
-  alice.headers.Cookie = cookie(renewed, "tracker-session");
+  alice.headers.Cookie = applyCookies(renewed, alice.headers.Cookie);
   assert.equal((await alice("profile_get")).timezone, "America/Toronto");
   await policy(3, true);
   await wait(Date.parse(info.expires_at) - Date.now() + 100);
   const denied = await check();
   assert.deepEqual(await denied.json(), { authenticated: false });
-  assert.equal(cookie(denied, "tracker-session"), "tracker-session=");
+  alice.headers.Cookie = applyCookies(denied, alice.headers.Cookie);
+  assert.deepEqual(await (await check()).json(), { authenticated: false });
 });

@@ -8,6 +8,17 @@ export function cookie(response, name) {
     ?.split(";")[0];
 }
 
+// Apply headers in arrival order, as a browser does even for late replies.
+export function applyCookies(response, previous = "") {
+  const jar = new Map();
+  for (const item of [...previous.split("; "), ...response.headers.getSetCookie()]) {
+    const [name, value] = item.split(";")[0].split("=");
+    if (value) jar.set(name, value);
+    else jar.delete(name);
+  }
+  return [...jar].map(([name, value]) => name + "=" + value).join("; ");
+}
+
 export async function fixture(t, options) {
   const demo = await startDemo(options);
   t.after(demo.close);
@@ -44,8 +55,8 @@ export function browserFlow(demo) {
   async function signIn(account = "alice") {
     const response = await finish(await begin(account));
     assert.equal(response.headers.get("location"), "/");
-    const session = cookie(response, "tracker-session");
-    assert.ok(session, "Expected the session cookie");
+    const session = applyCookies(response);
+    assert.ok(cookie(response, "tracker-session"), "Expected the session cookie");
     const info = await (await fetch(origin + "/api/session", { headers: { Cookie: session } })).json();
     assert.equal(info.authenticated, true);
     const headers = {
