@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Icon } from "./Icon.js";
 import supper from "./supper.svg?no-inline";
-import { focus, Heading, Notice, validZone, ZoneField, type Client } from "./ui.js";
+import { focus, Heading, limitAdvice, Notice, validZone, ZoneField, type Client } from "./ui.js";
 
 export type Access =
   | "loading"
@@ -63,6 +63,7 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
       if (leave) return await access.db.logout();
       const result = await access.db.rpc("profile_set", { timezone: zone });
       if (result.error && result.code === "full") return setFull(true);
+      if (result.status === 429) return setError(`Your time zone wasn’t saved. ${limitAdvice}`);
       if (result.error) throw Error();
       refresh();
     } catch {

@@ -37,7 +37,7 @@ Signing in doesn’t reserve a place. The app creates your journal when you conf
 
 A meal has 1–50 foods. Meal names, foods and portions allow 1–200 characters each after trimming. Notes allow up to 2,000. Each food needs 0–100,000 kcal with at most three decimal places. Use plain text. The app rejects `<img>` tags and common link patterns such as `://`, `www.`, `data:` and `blob:`. A bare domain can still pass as text.
 
-A new meal can be refused (HTTP 429) if your account reaches 100 new meals in 24 hours or 20,000 meals in total, if app storage is full, or if requests are being throttled. The response doesn’t say which limit applies. Your draft stays open for review or **Back to edit**. The app won’t retry automatically. Keep the editor open to retain the draft.
+If a save or edit is refused (HTTP 429), the app may be busy or a meal, edit or storage limit may apply. The response doesn’t say which limit applies. Keep the editor open to retain your draft. You can review it, choose **Back to edit** or try saving again later. The app won’t retry automatically.
 
 ## Read your journal
 
@@ -78,7 +78,7 @@ In **Agents**, use **Revoke access** to disconnect one agent. Wait for confirmat
 
 ## Hosted configuration
 
-The Express entry is `src/index.ts`. The build command is `npm run build`. Vite writes only browser assets to `public/`. The local demo is separate. To label the sign-in button, optionally set `VITE_PROVIDER_NAME` before building. This is a public display name. It does not configure authentication.
+The Express entry is `server.js`. Run `npm run build` to compile the app from `src/index.ts` to `dist/index.js`. Vite writes only browser assets to `public/`. The local demo is separate. To label the sign-in button, optionally set `VITE_PROVIDER_NAME` before building. This is a public display name. It does not configure authentication.
 
 Use the server environment variables in [the example](.env.example). Never put them in the browser build or the MCP client.
 
@@ -102,12 +102,12 @@ A login lasts up to 30 days from sign-in. Without a refresh token the session en
 
 With Chrome installed, run `npm run test:browser` to check double taps, held keys, keyboard focus, same-day refresh, session renewal, conflicting edits and deletes, agent permissions and theme startup. If `google-chrome` is unavailable on your path, set `CHROME_PATH` to the browser executable. The checks use a temporary profile and the local demo.
 
-To check capacity handling against the local stub, run the following after `npm ci`. The Chrome tests use a one-account limit for setup and simulate full storage for meal review. They count gateway requests to check for retries.
+To check capacity handling against the local stub, run the following after `npm ci`. The Chrome tests simulate full accounts and storage, refuse selected requests and count gateway calls to check for retries.
 
 ```sh
 npm run build
 node --test tests/gateway/contract.test.mjs tests/smoke/gateway.test.mjs tests/smoke/outcome.test.mjs
-node --test --test-name-pattern="full profile|limited meal" tests/browser/dialogs.test.mjs
+node --test --test-name-pattern="full profile|limited" tests/browser/dialogs.test.mjs
 ```
 
 ### Optional disposable gateway check

@@ -3,6 +3,7 @@ import {
   ConfirmButton,
   focus,
   Heading,
+  limitAdvice,
   Modal,
   Notice,
   stamp,
@@ -168,7 +169,14 @@ export function Agents({
       if ([400, 404, 409].includes(r.status)) {
         return invalid("Request unavailable, expired or already used. Ask your agent for a new code.");
       }
-      if (r.status === 429) return invalid("Too many requests. Wait a moment before trying again.");
+      if (r.status === 429) {
+        const outcome = {
+          review: "Couldn’t check this request.",
+          approve: "Agent access wasn’t approved.",
+          cancel: "The request wasn’t canceled.",
+        };
+        return invalid(`${outcome[decision]} ${limitAdvice} If the code expires, ask your agent for a new one.`);
+      }
       if (decision === "review")
         return invalid("Couldn’t check this request. Try again while the code is valid.");
       return uncertain("The result is uncertain. Check agent access before requesting another code.");
@@ -412,6 +420,7 @@ export function Settings({
     try {
       if (confirm === "zone") {
         const r = await db.rpc("profile_set", { timezone: nextZone });
+        if (r.status === 429) return setError(`Your time zone wasn’t changed. ${limitAdvice}`);
         if (r.error) throw Error();
         const profile = await db.rpc("profile_get", {});
         if (profile.error || !profile.data.timezone) throw Error();

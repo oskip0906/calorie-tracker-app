@@ -152,11 +152,14 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
           : "We couldn’t confirm this save. Check the journal before adding the meal again.",
       );
     } else if (result.status === 429) {
-      setError(
-        base
-          ? "Too many requests. Wait a moment before trying again."
-          : "Meal not saved. Your draft is still here. You may have reached 100 new meals in 24 hours or 20,000 meals in your journal. The app may also be busy or out of storage.",
-      );
+      if (remove) setError("Meal not deleted. The app may be busy. Try again later.");
+      else {
+        const outcome = base ? "Changes not saved." : "Meal not saved.";
+        const limit = base ? "edit" : "meal";
+        setError(
+          `${outcome} Your draft is still here. The app may be busy or out of storage, or you may have reached your ${limit} limit. Try again later.`,
+        );
+      }
     } else if (result.status === 413) {
       setError("This meal is too large. Go back and shorten the details.");
     } else setError("Change rejected. Review the details and try again.");

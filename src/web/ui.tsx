@@ -3,6 +3,8 @@ import { local, total, type Meal } from "../shared/meal.js";
 import { Icon } from "./Icon.js";
 export type { Client } from "./api.js";
 
+export const limitAdvice = "The app may be busy or you may have reached a usage limit. Try again later.";
+
 export function focus(id: string) {
   requestAnimationFrame(() => document.getElementById(id)?.focus());
 }
