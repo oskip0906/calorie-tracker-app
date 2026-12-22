@@ -9,12 +9,22 @@ export async function readJson(response: Response, limit = outputLimit): Promise
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let text = "";
   let length = 0;
-  for await (const chunk of response.body) {
-    length += chunk.length;
-    if (length > limit) throw Error();
-    text += decoder.decode(chunk, { stream: true });
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > limit) throw Error();
+      text += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
   }
-  return JSON.parse(text + decoder.decode());
 }
 
 // Only inspect profile_set conflicts. Never forward upstream error details.

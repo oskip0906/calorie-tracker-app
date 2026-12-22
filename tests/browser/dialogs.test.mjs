@@ -71,6 +71,9 @@ test("full profile setup stops after one attempt and offers sign out", async (t)
   const bob = await signIn("bob");
   const { run, until } = await visit(t, 390, origin, bob);
   await until("document.querySelector('#zone')");
+  // Some browsers expose getReader() without supporting async iteration.
+  await run("delete ReadableStream.prototype[Symbol.asyncIterator]");
+  assert.equal(await run("typeof ReadableStream.prototype[Symbol.asyncIterator]"), "undefined");
   await run("document.querySelector('.access button.primary').click()");
   await until("document.querySelector('h1')?.textContent === 'Calorie Tracker is full'");
   assert.deepEqual(await run("[...document.querySelectorAll('.access button')].map(b => b.textContent)"), [
