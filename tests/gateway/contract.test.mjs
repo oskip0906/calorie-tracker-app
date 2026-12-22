@@ -66,6 +66,9 @@ test("gateway rejects forged credentials and keys ownership by issuer and subjec
     assert.equal((await call("profile_get", {}, "a", false, headers))[0], 403);
   assert.equal((await call("profile_get", {}, "forged"))[0], 401);
   assert.equal((await call("agent_status", {}, "c".repeat(64), true))[0], 401);
+  assert.equal((await call("profile_get", {}, "a", false, { "X-Agent-Token": "" }))[0], 401);
+  assert.equal((await call("agent_status", {}, "c".repeat(64), true, { Authorization: "" }))[0], 401);
+  assert.equal((await call("profile_get", {}, "a", false, { "content-type": "text/plain" }))[0], 400);
   await ok("profile_set", { timezone: "UTC" });
   assert.deepEqual(await ok("profile_get", {}, "alternate"), { timezone: null });
   assert.equal((await call("profile_set", { timezone: "UTC", owner: "other" }))[0], 400);
@@ -77,7 +80,7 @@ test("pairing throttle, five minute requests and 24 hour grants", async (t) => {
     call("agent_request_access", { client_name: "Example" }, n.toString(16).padStart(64, "0"), true);
   const [status, first] = await pair(0);
   assert.equal(status, 200);
-  assert.equal((await pair(0))[0], 409);
+  assert.deepEqual(await pair(0), [409, { error: "conflict" }]);
   const [, second] = await pair(1);
   for (let i = 2; i < 60; i++) assert.equal((await pair(i))[0], 200);
   assert.equal((await pair(60))[0], 429);
@@ -85,9 +88,9 @@ test("pairing throttle, five minute requests and 24 hour grants", async (t) => {
   advance(299999);
   await ok("connection_request", { code: first.request_code, decision: "approve" });
   advance(1);
-  assert.equal(
-    (await call("connection_request", { code: second.request_code, decision: "approve" }))[0],
-    404,
+  assert.deepEqual(
+    await call("connection_request", { code: second.request_code, decision: "approve" }),
+    [404, { error: "not_found" }],
   );
   assert.equal((await pair(60))[0], 200);
   const check = async () => (await call("agent_status", {}, "0".repeat(64), true))[0];
@@ -100,13 +103,18 @@ test("pairing throttle, five minute requests and 24 hour grants", async (t) => {
 test("gateway ownership, history, pairing and durable receipts", async (t) => {
   const { call, ok } = await setup(t);
   assert.deepEqual(await ok("profile_get"), { timezone: null });
-  assert.equal((await call("meal_create", { meal }))[0], 403);
+  assert.deepEqual(await call("meal_create", { meal }), [409, { error: "profile_required" }]);
   await ok("profile_set", { timezone: "America/Toronto" });
   await ok("profile_set", { timezone: "UTC" }, "b");
   assert.equal((await call("profile_set", { timezone: "Mars/Orbit" }))[0], 400);
   const row = await ok("meal_create", { meal });
   assert.equal(row.label, "Soup");
   assert.equal(row.day, "2026-03-08");
+  const fractional = await ok("meal_create", {
+    meal: { ...meal, occurred_at: "2026-03-07T23:00:00.123456-06:00" },
+  });
+  assert.equal(fractional.occurred_at, "2026-03-08T05:00:00.123456Z");
+  await ok("meal_delete", { id: fractional.id, revision: 1 });
   assert.equal((await call("meal_get", { id: row.id }, "b"))[0], 404);
   assert.equal((await call("meal_create", { meal: { ...meal, photo: "x" } }))[0], 400);
   assert.equal((await call("meal_update", { id: row.id, revision: 2, meal }))[0], 409);
@@ -128,6 +136,11 @@ test("gateway ownership, history, pairing and durable receipts", async (t) => {
   assert.equal((await call("agent_history", params, token, true))[0], 401);
   await ok("connection_request", { code: request.request_code, decision: "review" });
   await ok("connection_request", { code: request.request_code, decision: "approve" });
+  for (const code of [request.request_code, "FFFFFFFFFFFF"])
+    assert.deepEqual(await call("connection_request", { code, decision: "review" }), [
+      404,
+      { error: "not_found" },
+    ]);
   assert.equal((await ok("agent_status", {}, token, true)).timezone, "America/Toronto");
   assert.deepEqual(await ok("agent_history", params, token, true), first);
   assert.equal((await ok("grants_list")).grants.length, 1);

@@ -21,7 +21,7 @@ export function createApp(settings: Settings, staticRoot?: string) {
     });
     if (
       req.headers.host !== host ||
-      req.headers.authorization ||
+      req.headers.authorization !== undefined ||
       (req.method === "POST" && !req.is("application/json"))
     ) {
       res.status(400).json({ error: "invalid" });
@@ -33,9 +33,25 @@ export function createApp(settings: Settings, staticRoot?: string) {
     res.json({ ok: true });
   });
   app.use("/api", express.json({ limit: inputLimit, inflate: false }));
-  installAuth(app, settings);
+  const authorizeBrowser = installAuth(app, settings);
   app.post("/api/browser/:name", async (req, res) => {
-    const result = await gateway(req.params.name, req.body, { idToken: res.locals.idToken });
+    const identity = await authorizeBrowser(req, res);
+    if (!identity) return;
+    const name = req.params.name;
+    let result = await gateway(name, req.body, { idToken: identity.idToken });
+    if (result.status === 401) {
+      const idToken = await identity.onRejection();
+      if (idToken) {
+        // Only repeat known reads. Leave every mutation unconfirmed for the
+        // caller to reconcile, even when the session has recovered.
+        if (!["profile_get", "meal_get", "history", "grants_list"].includes(name)) {
+          res.status(502).json({ error: "unavailable" });
+          return;
+        }
+        result = await gateway(name, req.body, { idToken });
+      }
+      if (result.status === 401) identity.clear();
+    }
     res.status(result.status).json(result.body);
   });
   app.post("/api/agent/:name", async (req, res) => {

@@ -12,6 +12,7 @@
     "start": "npm run build && node scripts/local.mjs",
     "mcp": "node dist/mcp/main.js",
     "test:browser": "npm run build && node --test tests/browser/*.test.mjs",
+    "test:gateway": "npm run build && node --test tests/integration/gateway.test.mjs",
     "test": "npm run build && node --test tests/unit/*.test.mjs tests/smoke/*.test.mjs tests/gateway/*.test.mjs"
   },
   "dependencies": {

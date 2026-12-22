@@ -37,7 +37,7 @@ A meal has 1–50 foods. Meal names, foods and portions allow 1–200 characters
 
 **Journal** shows the newest meal first. The ≈ symbol marks an estimate. Each total uses the stored decimals and rounds once for display, so rounded items may not add up to the displayed total. **History** shows seven local dates ending on your selected day. Use the arrows to move one week or open a date in the table. **No entries** means nothing was recorded. A recorded zero appears as 0. Totals include meals beyond **Load more**.
 
-Use **Refresh** after another device or agent saves a meal. Offline changes are never queued. If a save is unconfirmed, check the journal or the current meal before trying again. If the app confirms a save but the refresh fails, retry the refresh. If someone else changed the meal, compare both versions and review the current entry before editing or deleting it.
+Use **Refresh** after another device or agent saves a meal. You can also open the date picker and choose **Apply** with the same date selected. Offline changes are never queued. If a save is unconfirmed, check the journal or the current meal before trying again. If the app confirms a save but the refresh fails, retry the refresh. If someone else changed the meal, compare both versions and review the current entry before editing or deleting it.
 
 **Settings** controls the time zone for all devices. Switching zones regroups the same saved instants. During a clock change, choose an offset for a repeated time or another time for a skipped hour. For appearance, choose **System**, **Light** or **Dark**. The header button switches between light and dark. This preference stays in your browser.
 
@@ -45,7 +45,7 @@ Use **Refresh** after another device or agent saves a meal. Offline changes are 
 
 Keep the app running. After the build, configure the client to run `node dist/mcp/main.js` in this directory, or pass the absolute path to the script. For npm use `npm run --silent mcp` so stdout carries only protocol messages.
 
-If your client mentions **Connections**, open **Agents**. To refresh **Today**, open **Journal** and select today’s date.
+If your client mentions **Connections**, open **Agents**. To refresh **Today**, open **Journal**, select today’s date and choose **Apply**. This reloads the meals even if you were already looking at today.
 
 The adapter defaults to `http://127.0.0.1:3000`. For a hosted app set `CALORIE_TRACKER_URL` to its HTTPS origin. The adapter stores its token and app address in a user-only file at `~/.calorie-tracker/agent.json`. Keep it private. Set `CALORIE_TRACKER_AGENT_FILE` to a separate path for each independent client. Reconnecting replaces the file. Revoking a grant or stopping the demo leaves the file on disk.
 
@@ -77,12 +77,27 @@ The Express entry is `src/index.ts`. The build command is `npm run build`. Vite 
 Use the server environment variables in [the example](.env.example). Never put them in the browser build or the MCP client.
 
 - Set `APP_ORIGIN` to the public HTTPS origin without a trailing slash. Register `<APP_ORIGIN>/api/callback` at your OpenID Connect provider.
-- Set `OIDC_ISSUER` to the exact HTTPS issuer, including any tenant path. Set `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. The default `OIDC_CLIENT_AUTH` is `client_secret_basic`. Choose `client_secret_post` if required or `none` for a public client without a secret. The provider needs discovery, signed ID tokens, the authorization code flow and S256 PKCE. Use the same issuer and audience at the gateway.
-- Set `SESSION_KEY` to 32 random bytes encoded as 64 lowercase hexadecimal characters. Keep the same key on all instances. Rotation signs everyone out. The encrypted HTTP-only session expires with the ID token or after an hour, whichever comes first. Keep ID token claims small. Sign-in fails if the encrypted cookie value exceeds 3,900 characters. Sign-out clears the app session in this browser. It does not sign you out of your identity provider or revoke MCP grants.
+- For Google, create a web application client, set `OIDC_ISSUER=https://accounts.google.com`, and supply `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. Use `VITE_PROVIDER_NAME=Google` at build time for the button. At interactive sign-in the app requests the `openid` scope with [offline access and consent](https://developers.google.com/identity/protocols/oauth2/web-server#offline) so returning users can also receive a refresh token.
+- For another provider, use its exact HTTPS issuer, including any tenant path. The default `OIDC_CLIENT_AUTH` is `client_secret_basic`. Choose `client_secret_post` if required or `none` for a public client without a secret. The provider needs discovery, signed ID tokens, the authorization code flow and S256 PKCE. The app requests `offline_access` when advertised. Silent renewal requires a refresh token and a signed ID token on refresh. Use the same issuer and audience at the gateway.
+- Set `SESSION_KEY` to 32 random bytes encoded as 64 lowercase hexadecimal characters. Keep the same key on all instances. Rotation signs everyone out. Keep token claims small. The encrypted cookie value must fit in 3,900 characters.
 - Set `GATEWAY_ORIGIN` to the gateway HTTPS origin without a path or trailing slash. Supply `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` and `APP_KEY` on the server. The gateway must support the fixed calorie-tracker v1 operations and independently check the provider ID token or agent grant. It owns persistence, account isolation and atomic writes.
+
+### Session renewal
+
+The server keeps the ID and refresh tokens in an encrypted, HttpOnly, SameSite=Strict cookie. Hosted cookies also require HTTPS. The server renews a token close to expiry or when you return after expiry. It checks the new signature, issuer, audience and original account before sending the ID token to the gateway. It keeps the previous refresh token if the provider omits a replacement. An open draft stays on screen during successful renewal. The app never replays a meal write to recover a session.
+
+The cookie lasts up to 30 days from sign-in or the last successful renewal. Without a refresh token the session ends with the ID token or after an hour, whichever comes first. If renewal fails or the account changes, the app closes the private view and asks you to sign in again. **Sign out** clears this browser’s app session. Your provider session and MCP grants stay active.
 
 ## Run checks
 
 `npm test` checks types, builds the application and tests journal rendering, meal drafts, history, access and the API. It uses synthetic accounts, a local signing key, a loopback gateway and the MCP SDK over stdio. It does not connect to a hosted provider or database. Database locking, deployed routing and live provider settings need separate verification.
 
-With Chrome installed, run `npm run test:browser` to check double taps, keyboard focus, conflicting edits and deletes, agent permissions and theme startup. If `google-chrome` is unavailable on your path, set `CHROME_PATH` to the browser executable. The checks use a temporary profile and the local demo.
+With Chrome installed, run `npm run test:browser` to check double taps, held keys, keyboard focus, same-day refresh, session renewal, conflicting edits and deletes, agent permissions and theme startup. If `google-chrome` is unavailable on your path, set `CHROME_PATH` to the browser executable. The checks use a temporary profile and the local demo.
+
+### Optional disposable gateway check
+
+If you have the companion gateway, start a **fresh synthetic stack** with its `gateway/local-dev.ps1` on the default loopback ports. In a separate shell set `DEV_CONFIG_FILE` and `NODE_EXTRA_CA_CERTS` to the two file paths printed by that command. Keep these files private. Set `CHROME_PATH` if needed and run `npm run test:gateway`.
+
+This uses the disposable issuer, gateway and Postgres with two new accounts. It runs browser sign-in, time zone setup, meal changes and paging, checks account isolation, and exercises pairing, confirmed save, retry and revocation through the stdio adapter. It also shortens token lifetimes and simulates refused renewal. The temporary Chrome profile accepts the test issuer’s certificate by public key. No system trust settings change.
+
+To explore the built app against that stack, run `node scripts/disposable.mjs` and open the loopback address it prints. Use synthetic data only. Stop the app and stack with Ctrl+C. Restart the stack before repeating the automated check so the test accounts start empty.

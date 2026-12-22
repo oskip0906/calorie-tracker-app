@@ -31,6 +31,7 @@ test("site serves only static assets and same-origin API, without public configu
   assert.match(drawing.headers.get("content-type"), /^image\/svg\+xml/);
   assert.doesNotMatch(script, /data:image\/svg/);
   assert.doesNotMatch(script, /CF-Access-Client|X-App-Key|X-Agent-Token|GATEWAY_ORIGIN|OIDC_CLIENT_SECRET/i);
+  assert.doesNotMatch(script, /refresh_token|id_token|access_token|refreshTokenGrant/i);
   for (const secret of Object.values(config)) assert.ok(!script.includes(secret));
   assert.deepEqual(await (await fetch(base + "/api/health")).json(), { ok: true });
   for (const path of ["/api/meals", "/.env.local", "/src/server/app.ts", "/agent.json", "/missing"])

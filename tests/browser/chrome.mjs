@@ -7,7 +7,7 @@ import { setTimeout as wait } from "node:timers/promises";
 
 // Drive the installed browser through its loopback DevTools endpoint. Never
 // attach to a running browser or reuse the user's cookies, extensions or tabs.
-export async function chrome(t) {
+export async function chrome(t, issuerKey) {
   const root = resolve(tmpdir());
   const profile = await mkdtemp(join(root, "journal-chrome-"));
   const browser = spawn(
@@ -23,6 +23,7 @@ export async function chrome(t) {
       "--disable-gpu",
       "--remote-debugging-port=0",
       "--user-data-dir=" + profile,
+      ...(issuerKey ? ["--ignore-certificate-errors-spki-list=" + issuerKey] : []),
       "about:blank",
     ],
     { windowsHide: true, stdio: "ignore" },

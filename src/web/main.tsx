@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createClient, getSession, type Session } from "./api.js";
+import { createClient, getSession } from "./api.js";
 import { Icon } from "./Icon.js";
 import { Notice } from "./ui.js";
 import { Start, restorePairing, type Access } from "./Access.js";
@@ -18,7 +18,7 @@ function App() {
   const switchTheme = dark ? "Switch to light theme" : "Switch to dark theme";
   const [online, setOnline] = useState(navigator.onLine);
   const generation = useRef(0);
-  const active = useRef<Session | null>(null);
+  const active = useRef<(() => void) | null>(null);
   const expiry = useRef<number | undefined>(undefined);
 
   const invalidate = useCallback((expired = true) => {
@@ -41,10 +41,6 @@ function App() {
         setAccess("login");
         return;
       }
-      const remaining = Date.parse(session.expires_at) - Date.now();
-      if (remaining <= 0) return invalidate();
-      active.current = session;
-      expiry.current = window.setTimeout(invalidate, remaining);
       const db = createClient(
         session,
         () => version === generation.current,
@@ -54,6 +50,29 @@ function App() {
           setAccess({ db, zone: null, denied: true });
         },
       );
+      function schedule() {
+        clearTimeout(expiry.current);
+        const remaining = db.expiresAt() - Date.now();
+        const delay = remaining > 300_000 ? remaining - 15_000 : remaining;
+        expiry.current = window.setTimeout(verify, Math.min(86400_000, Math.max(1000, delay)));
+      }
+      async function verify() {
+        if (active.current !== verify) return;
+        try {
+          await db.verify();
+        } catch {
+          // Losing connectivity is not a refused grant. Hide expired private
+          // data, but offer Retry instead of asking for another sign-in.
+          if (active.current === verify && Date.now() >= db.expiresAt()) {
+            generation.current++;
+            active.current = null;
+            setAccess("failed");
+          }
+        }
+        if (active.current === verify) schedule();
+      }
+      active.current = verify;
+      schedule();
       const profile = await db.rpc("profile_get", {});
       if (version !== generation.current || profile.status === 403) return;
       if (profile.error) throw Error();
@@ -72,19 +91,8 @@ function App() {
       if (event.key === "calorie-logout" && event.newValue && active.current) invalidate(false);
     };
     const network = () => setOnline(navigator.onLine);
-    // Keep in-progress edits on a tab switch. A new login in another tab
-    // has a different CSRF token, so an old editor cannot write to it.
-    async function verify() {
-      const current = active.current;
-      if (!current || document.hidden) return;
-      if (Date.parse(current.expires_at) <= Date.now()) return invalidate();
-      if (!navigator.onLine) return;
-      try {
-        const session = await getSession();
-        if (current === active.current && current.csrf !== session?.csrf) invalidate();
-      } catch {
-        // A network error alone does not establish session loss.
-      }
+    function verify() {
+      if (!document.hidden && navigator.onLine) active.current?.();
     }
     window.addEventListener("storage", storage);
     window.addEventListener("online", network);

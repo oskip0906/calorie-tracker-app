@@ -10,8 +10,8 @@ const meal = { label: "Lunch", occurred_at: new Date().toISOString(), notes: "",
 const action = "document.querySelector('dialog .actions button:last-child')";
 const title = "document.querySelector('#dialog-title')?.textContent";
 
-async function journal(t, width, seed = false) {
-  const { origin, signIn } = await fixture(t);
+async function journal(t, width, seed = false, options) {
+  const { origin, signIn } = await fixture(t, options);
   const db = await signIn();
   await db("profile_set", { timezone: "UTC" });
   const entry = seed && (await db("meal_create", { meal }));
@@ -44,6 +44,97 @@ async function journal(t, width, seed = false) {
   }
   return { ...page, db, entry, origin, fill, point, open };
 }
+
+test("choosing the displayed date reloads newly saved meals", async (t) => {
+  const { db, run, until } = await journal(t, 1280);
+  await db("meal_create", { meal });
+  assert.equal(await run("document.querySelectorAll('summary').length"), 0);
+  await run(`document.querySelector('[aria-label^="Choose date"]').click()`);
+  await until("document.querySelector('#date-picker')");
+  await run(`document.querySelector('button[form="date-picker"]').click()`);
+  await until("document.querySelectorAll('summary').length === 1");
+  assert.ok(await run("document.body.innerText.includes('Lunch')"));
+});
+
+test("holding Space activates once and does not carry into the next confirmation", async (t) => {
+  const { run, until, fill, point, send } = await journal(t, 1280);
+  await run("document.querySelector('#add').click()");
+  await until("document.querySelector('#label')");
+  await fill("label", "Lunch");
+  await fill("food0", item.food);
+  await fill("portion0", item.portion);
+  await fill("kcal0", String(item.kcal));
+  async function space(start) {
+    await run(`${action}.focus()`);
+    const press = { type: "keyDown", key: " ", windowsVirtualKeyCode: 32, text: " " };
+    if (start) await send("Input.dispatchKeyEvent", press);
+    await send("Input.dispatchKeyEvent", { ...press, autoRepeat: true });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", windowsVirtualKeyCode: 32 });
+  }
+  await point("Review meal");
+  await space(true);
+  await until(`${title} === 'Review meal'`);
+  await point("Save meal");
+  await space(false);
+  assert.equal(await run("document.querySelectorAll('summary').length"), 0);
+  assert.equal(await run(title), "Review meal");
+  await space(true);
+  await until("document.querySelector('.feedback') && document.querySelector('summary')");
+  assert.equal(await run("document.querySelectorAll('summary').length"), 1);
+});
+
+test("an open draft survives silent renewal and disappears on rejected identity", async (t) => {
+  let grants = 0;
+  const { run, until, fill } = await journal(t, 1280, false, {
+    alterClaims: (claims) => ({
+      ...claims,
+      exp: claims.iat + 3,
+      sub: ++grants <= 2 ? claims.sub : "bob",
+    }),
+  });
+  await run("document.querySelector('#add').click()");
+  await until("document.querySelector('#label')");
+  await fill("label", "Private draft");
+  for (let i = 0; i < 100 && grants < 2; i++) await wait(40);
+  assert.equal(grants, 2);
+  assert.equal(await run("document.querySelector('#label')?.value"), "Private draft");
+  await until("document.querySelector('h1')?.textContent === 'Session expired'");
+  assert.equal(await run("document.querySelector('dialog, #nav-journal, #label') === null"), true);
+  assert.equal(grants, 3);
+});
+
+test("a delayed renewal in another tab cannot undo sign-out", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { run, until, send, point } = await journal(t, 1280);
+  await run("document.querySelector('#nav-settings').click()");
+  await until("document.querySelector('#zone')");
+  await run(`[...document.querySelectorAll('button')].find(b => b.textContent === "Sign out").click()`);
+  await point("Sign out");
+  const request = globalThis.fetch;
+  let renewing = false;
+  const release = Promise.withResolvers();
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).endsWith("/token")) {
+      renewing = true;
+      await release.promise;
+    }
+    return request(url, init);
+  });
+  try {
+    t.mock.timers.tick(3600_000);
+    await send("Runtime.evaluate", { expression: "window.peer = window.open('/')", userGesture: true });
+    for (let i = 0; i < 100 && !renewing; i++) await wait(40);
+    assert.ok(renewing);
+    await run(`${action}.click()`);
+    await wait(100);
+    assert.ok(await run("!!document.querySelector('dialog')"));
+  } finally {
+    release.resolve();
+  }
+  await until("document.body.innerText.includes('Continue with')");
+  await until("window.peer.document.body.innerText.includes('Continue with')");
+  assert.deepEqual(await run("fetch('/api/session').then(r => r.json())"), { authenticated: false });
+});
 
 for (const [width, count] of [
   [360, 1],

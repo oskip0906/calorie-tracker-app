@@ -11,6 +11,10 @@ export function cookie(response, name) {
 export async function fixture(t, options) {
   const demo = await startDemo(options);
   t.after(demo.close);
+  return browserFlow(demo);
+}
+
+export function browserFlow(demo) {
   const { origin, config } = demo;
 
   async function begin(account = "alice") {
@@ -20,15 +24,16 @@ export async function fixture(t, options) {
     const url = new URL(start.headers.get("location"));
     assert.equal(url.origin, config.OIDC_ISSUER);
     const page = await fetch(url, { redirect: "error" });
-    const request = (await page.text()).match(/name="request" value="([\w-]+)"/)?.[1];
-    assert.ok(request, "Expected a local account picker");
+    const picker = (await page.text()).match(/name="(request|tx)" value="([\w-]+)"/);
+    assert.ok(picker, "Expected a local account picker");
+    const choice = picker[1] === "tx" ? { sub: account, tx: picker[2] } : { account, request: picker[2] };
     const consent = await fetch(url.origin + "/authorize", {
       method: "POST",
       redirect: "manual",
       headers: { Origin: url.origin },
-      body: new URLSearchParams({ account, request }),
+      body: new URLSearchParams(choice),
     });
-    assert.equal(consent.status, 303);
+    assert.ok([302, 303].includes(consent.status));
     const callback = new URL(consent.headers.get("location"));
     assert.equal(callback.origin, origin);
     return { login, callback, url, start };

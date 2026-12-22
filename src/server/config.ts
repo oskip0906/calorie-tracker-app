@@ -35,7 +35,9 @@ export function settings(env: NodeJS.ProcessEnv, local = false) {
       url.password ||
       url.search ||
       url.hash ||
-      (local ? url.protocol !== "http:" || url.hostname !== "127.0.0.1" : url.protocol !== "https:") ||
+      (local
+        ? !["http:", "https:"].includes(url.protocol) || url.hostname !== "127.0.0.1"
+        : url.protocol !== "https:") ||
       (raw !== url.origin && !(field === "OIDC_ISSUER" && raw === url.href && !/[?#]/.test(raw)))
     )
       throw Error("Invalid URL for " + field);

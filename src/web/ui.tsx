@@ -62,7 +62,7 @@ export function ConfirmButton({ children, className, disabled, onClick, form }: 
       className={className}
       disabled={!ready || disabled}
       onKeyDown={(event) => {
-        if (event.key === " ") spacePressed.current = !event.repeat;
+        if (event.key === " " && !event.repeat) spacePressed.current = true;
       }}
       onBlur={() => {
         spacePressed.current = false;

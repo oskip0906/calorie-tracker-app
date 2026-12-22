@@ -17,7 +17,9 @@ test("code flow binds state, nonce and S256 challenge to the browser and consume
   const params = first.url.searchParams;
   assert.equal(params.get("response_type"), "code");
   assert.equal(params.get("redirect_uri"), origin + "/api/callback");
-  assert.equal(params.get("scope"), "openid");
+  assert.equal(params.get("scope"), "openid offline_access");
+  assert.equal(params.get("prompt"), "consent");
+  assert.equal(params.has("access_type"), false);
   assert.equal(params.get("code_challenge_method"), "S256");
   for (const name of ["state", "nonce", "code_challenge"]) {
     assert.match(params.get(name), /^[\w-]{43}$/);

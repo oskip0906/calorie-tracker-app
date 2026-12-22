@@ -5,8 +5,18 @@ import * as oidc from "openid-client";
 import type { Settings } from "./config.js";
 
 const now = () => Math.floor(Date.now() / 1000);
+const renewalLifetime = 30 * 86400;
 type Login = { verifier: string; state: string; nonce: string };
-type Session = { token: string; csrf: string; exp: number };
+type Session = {
+  token: string;
+  tokenExpires: number;
+  renewAt: number;
+  refresh: string | undefined;
+  subject: string;
+  nonce: string;
+  csrf: string;
+};
+type Tokens = oidc.TokenEndpointResponse & oidc.TokenEndpointResponseHelpers;
 
 async function discover(settings: Settings) {
   const { OIDC_CLIENT_ID: id, OIDC_CLIENT_SECRET: secret, OIDC_CLIENT_AUTH: method } = settings;
@@ -94,23 +104,93 @@ export function installAuth(app: Express, settings: Settings) {
     }));
   }
 
-  app.get("/api/login", async (req, res) => {
+  // Both grants use the same discovery metadata, signature checks and audience.
+  // A refresh may omit the original nonce, but cannot change the signed-in user.
+  function identity(tokens: Tokens, nonce: string, previous?: Session): Session {
+    const claims = tokens.claims();
+    const time = now();
     if (
+      !tokens.id_token ||
+      !claims?.sub ||
+      claims.iss !== settings.OIDC_ISSUER ||
+      (Array.isArray(claims.aud) && claims.aud.some((aud) => aud !== settings.OIDC_CLIENT_ID)) ||
+      claims.exp <= time ||
+      claims.iat > time + 60 ||
+      (claims.azp !== undefined && claims.azp !== settings.OIDC_CLIENT_ID) ||
+      (claims.nonce !== undefined && claims.nonce !== nonce) ||
+      (previous && claims.sub !== previous.subject)
+    )
+      throw Error();
+    const refresh = tokens.refresh_token ?? previous?.refresh;
+    const tokenExpires = Math.min(claims.exp, time + (refresh ? renewalLifetime : 3600));
+    return {
+      token: tokens.id_token,
+      tokenExpires,
+      // Don't immediately refresh a newly issued, short-lived token.
+      renewAt: tokenExpires - Math.min(30, Math.floor((tokenExpires - time) / 10)),
+      refresh,
+      subject: claims.sub,
+      nonce,
+      csrf: previous?.csrf ?? randomBytes(32).toString("hex"),
+    };
+  }
+
+  function save(res: Response, current: Session) {
+    const expires = current.refresh ? now() + renewalLifetime : current.tokenExpires;
+    return session.set(res, current, expires);
+  }
+
+  // Share only an in-flight exchange for this login. Each caller still checks
+  // its own CSRF proof and dispatches its own operation at most once.
+  const renewing = new Map<string, Promise<Session>>();
+  async function fresh(res: Response, current: Session, rejected = false) {
+    const refresh = current.refresh;
+    if (!refresh) return !rejected && current.tokenExpires > now() ? current : undefined;
+    if (!rejected && current.renewAt > now()) return current;
+    try {
+      let pending = renewing.get(current.csrf);
+      if (!pending) {
+        pending = provider()
+          .then((config) => oidc.refreshTokenGrant(config, refresh))
+          .then((tokens) => identity(tokens, current.nonce, current))
+          .finally(() => renewing.delete(current.csrf));
+        renewing.set(current.csrf, pending);
+      }
+      const next = await pending;
+      await save(res, next);
+      return next;
+    } catch {
+      session.clear(res);
+      return;
+    }
+  }
+
+  app.get(["/api/login", "/api/session"], (req, res, next) => {
+    if (
+      req.get("X-Agent-Token") !== undefined ||
       (req.headers.origin && req.headers.origin !== origin) ||
       !["same-origin", "none"].includes(req.get("Sec-Fetch-Site") ?? "none")
     ) {
       res.status(403).json({ error: "forbidden" });
       return;
     }
+    next();
+  });
+
+  app.get("/api/login", async (req, res) => {
     try {
       const config = await provider();
       const verifier = oidc.randomPKCECodeVerifier();
       const state = oidc.randomState();
       const nonce = oidc.randomNonce();
+      const google = settings.OIDC_ISSUER === "https://accounts.google.com";
+      const offline = !google && config.serverMetadata().scopes_supported?.includes("offline_access");
       const url = oidc.buildAuthorizationUrl(config, {
         redirect_uri: callback,
         response_type: "code",
-        scope: "openid",
+        scope: offline ? "openid offline_access" : "openid",
+        ...(google ? { access_type: "offline" } : {}),
+        ...(google || offline ? { prompt: "consent" } : {}),
         state,
         nonce,
         code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
@@ -137,18 +217,7 @@ export function installAuth(app: Express, settings: Settings) {
         pkceCodeVerifier: login.verifier,
         idTokenExpected: true,
       });
-      const claims = tokens.claims();
-      if (
-        !tokens.id_token ||
-        !claims?.sub ||
-        claims.iss !== settings.OIDC_ISSUER ||
-        claims.iat > now() + 60 ||
-        (claims.azp !== undefined && claims.azp !== settings.OIDC_CLIENT_ID)
-      )
-        throw Error();
-      const exp = Math.min(claims.exp, now() + 3600);
-      const csrf = randomBytes(32).toString("hex");
-      await session.set(res, { token: tokens.id_token, csrf, exp }, exp);
+      await save(res, identity(tokens, login.nonce));
       res.redirect(303, "/");
     } catch {
       res.redirect(303, "/?signin=failed");
@@ -156,19 +225,20 @@ export function installAuth(app: Express, settings: Settings) {
   });
 
   app.get("/api/session", async (req, res) => {
-    const current = await session.get(req);
+    const stored = await session.get(req);
+    const current = stored && (await fresh(res, stored));
     res.json(
       current
         ? {
             authenticated: true,
             csrf: current.csrf,
-            expires_at: new Date(current.exp * 1000).toISOString(),
+            expires_at: new Date(current.tokenExpires * 1000).toISOString(),
           }
         : { authenticated: false },
     );
   });
 
-  app.use(["/api/browser", "/api/logout"], async (req, res, next) => {
+  async function authenticate(req: Request, res: Response) {
     const current = await session.get(req);
     if (!current) {
       res.status(401).json({ error: "unauthorized" });
@@ -177,18 +247,19 @@ export function installAuth(app: Express, settings: Settings) {
     const csrf = req.get("X-CSRF-Token") ?? "";
     if (
       req.headers.origin !== origin ||
-      req.get("X-Agent-Token") ||
+      req.get("X-Agent-Token") !== undefined ||
       !/^[a-f0-9]{64}$/.test(csrf) ||
       !timingSafeEqual(Buffer.from(csrf), Buffer.from(current.csrf))
     ) {
       res.status(403).json({ error: "csrf" });
       return;
     }
-    res.locals.idToken = current.token;
-    next();
-  });
+    return current;
+  }
 
-  app.post("/api/logout", (req, res) => {
+  app.post("/api/logout", async (req, res) => {
+    // Sign-out must always work, even when the provider is unavailable.
+    if (!(await authenticate(req, res))) return;
     if (!req.body || Array.isArray(req.body) || Object.keys(req.body).length) {
       res.status(400).json({ error: "invalid" });
       return;
@@ -197,4 +268,27 @@ export function installAuth(app: Express, settings: Settings) {
     transaction.clear(res);
     res.json({ ok: true });
   });
+
+  return async function authorizeBrowser(req: Request, res: Response) {
+    const stored = await authenticate(req, res);
+    if (!stored) return;
+    const current = await fresh(res, stored);
+    if (!current) {
+      res.status(401).json({ error: "unauthorized" });
+      return;
+    }
+    return {
+      idToken: current.token,
+      // The gateway may observe expiry first. Never exchange twice in one request.
+      async onRejection() {
+        if (current !== stored || !current.refresh) return;
+        return (await fresh(res, current, true))?.token;
+      },
+      clear() {
+        // A rejected browser request must not also send a renewed credential.
+        res.removeHeader("Set-Cookie");
+        session.clear(res);
+      },
+    };
+  };
 }
