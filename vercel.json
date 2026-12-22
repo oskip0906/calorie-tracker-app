@@ -1,6 +1,6 @@
 {
   "framework": "express",
-  "buildCommand": "npm run build",
+  "buildCommand": "npm run build && node -e \"require('node:fs').cpSync('public', '.vercel/output/static', { recursive: true })\"",
   "headers": [
     {
       "source": "/(.*)",

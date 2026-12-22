@@ -81,6 +81,49 @@ test("gateway receives fixed paths, server credentials and only the selected ide
   ]);
 });
 
+test("only an exact profile_set full conflict is forwarded", async (t) => {
+  let reply;
+  const { signIn } = await fixture(t, {
+    gateway() {
+      const app = express();
+      app.post("/v1/calorie-tracker/:operation", (_req, res) => reply(res));
+      return app;
+    },
+  });
+  const a = await signIn();
+  const set = () => a.post("profile_set", { timezone: "UTC" });
+
+  reply = (res) => res.status(409).json({ error: "full" });
+  let result = await set();
+  assert.equal(result.status, 409);
+  assert.deepEqual(await result.json(), { error: "full" });
+
+  for (const send of [
+    (res) => res.status(409).json({ error: "full", extra: true }),
+    (res) => res.status(409).type("json").send('{"error":"full"'),
+    (res) => res.status(409).type("json").send('{"error":"full"}'.padEnd(257)),
+    (res) => res.status(409).type("text").send('{"error":"full"}'),
+    (res) => res.status(409).json({ error: "other" }),
+  ]) {
+    reply = send;
+    result = await set();
+    assert.equal(result.status, 409);
+    assert.deepEqual(await result.json(), { error: "conflict" });
+  }
+
+  reply = (res) => res.status(409).json({ error: "full" });
+  result = await a.post("profile_get");
+  assert.equal(result.status, 409);
+  assert.deepEqual(await result.json(), { error: "conflict" });
+
+  for (const [status, expectedStatus, error] of [[400, 400, "invalid"], [200, 502, "unavailable"]]) {
+    reply = (res) => res.status(status).json({ error: "full" });
+    result = await set();
+    assert.equal(result.status, expectedStatus);
+    assert.deepEqual(await result.json(), { error });
+  }
+});
+
 test("gateway errors, redirects, extra fields and oversized bodies fail closed", async (t) => {
   let reply,
     redirected = false;

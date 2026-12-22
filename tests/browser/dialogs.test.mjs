@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fixture } from "../helpers.mjs";
+import { createGateway } from "../../scripts/gateway.mjs";
 import { chrome } from "./chrome.mjs";
 
 const item = { food: "Soup", portion: "1 bowl", kcal: 120 };
@@ -10,19 +11,25 @@ const meal = { label: "Lunch", occurred_at: new Date().toISOString(), notes: "",
 const action = "document.querySelector('dialog .actions button:last-child')";
 const title = "document.querySelector('#dialog-title')?.textContent";
 
-async function journal(t, width, seed = false, options) {
-  const { origin, signIn } = await fixture(t, options);
-  const db = await signIn();
-  await db("profile_set", { timezone: "UTC" });
-  const entry = seed && (await db("meal_create", { meal }));
+async function visit(t, width, origin, db) {
   const page = await chrome(t);
-  const { send, run, until, size } = page;
+  const { send, size } = page;
   await size(width, width < 600 ? 800 : 900);
   for (const pair of db.headers.Cookie.split("; ")) {
     const [name, value] = pair.split("=");
     await send("Network.setCookie", { url: origin, name, value, httpOnly: true });
   }
   await send("Page.navigate", { url: origin });
+  return page;
+}
+
+async function journal(t, width, seed = false, options) {
+  const { origin, signIn } = await fixture(t, options);
+  const db = await signIn();
+  await db("profile_set", { timezone: "UTC" });
+  const entry = seed && (await db("meal_create", { meal }));
+  const page = await visit(t, width, origin, db);
+  const { send, run, until } = page;
   await until("document.querySelector('#add:enabled')");
   async function fill(id, text) {
     await run(`document.getElementById('${id}').select()`);
@@ -42,6 +49,127 @@ async function journal(t, width, seed = false, options) {
   }
   return { ...page, db, entry, origin, fill, point, open };
 }
+
+function limitedGateway(limits) {
+  const calls = [];
+  const blocked = new Set();
+  function gateway(config) {
+    const app = createGateway({ ...config, limits });
+    return (req, res) => {
+      const operation = req.url.split("/").at(-1);
+      calls.push(operation);
+      if (blocked.has(operation)) {
+        res.writeHead(429, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: "limited" }));
+      }
+      app(req, res);
+    };
+  }
+  return { gateway, calls, blocked };
+}
+
+async function checkLimit(run, until, outcome) {
+  await until("document.querySelector('[role=alert]')");
+  const message = await run("document.querySelector('[role=alert]').textContent");
+  assert.match(message, outcome);
+  assert.match(message, /busy.*limit.*try again later/i);
+  assert.doesNotMatch(message, /\d|wait a moment/i);
+}
+
+test("full profile setup stops after one attempt and offers sign out", async (t) => {
+  const { gateway, calls } = limitedGateway({ accounts: 1 });
+  const { origin, signIn } = await fixture(t, { gateway });
+  const alice = await signIn();
+  await alice("profile_set", { timezone: "UTC" });
+  calls.length = 0;
+  const bob = await signIn("bob");
+  const { run, until } = await visit(t, 390, origin, bob);
+  await until("document.querySelector('#zone')");
+  // Some browsers expose getReader() without supporting async iteration.
+  await run("delete ReadableStream.prototype[Symbol.asyncIterator]");
+  assert.equal(await run("typeof ReadableStream.prototype[Symbol.asyncIterator]"), "undefined");
+  await run("document.querySelector('.access button.primary').click()");
+  await until("document.querySelector('h1')?.textContent === 'Calorie Tracker is full'");
+  assert.deepEqual(await run("[...document.querySelectorAll('.access button')].map(b => b.textContent)"), [
+    "Sign out",
+  ]);
+  await run("window.dispatchEvent(new Event('focus'))");
+  await run("document.querySelector('.access button:enabled').click()");
+  await until("document.querySelector('h1')?.textContent === 'Your meal journal'");
+  assert.deepEqual(calls, ["profile_get", "profile_set"]);
+  assert.deepEqual(await bob("profile_get"), { timezone: null });
+});
+
+test("a limited meal create keeps the review and editable draft", async (t) => {
+  const { gateway, calls } = limitedGateway({ storageFull: true });
+  const { run, until, fill, point, click } = await journal(t, 390, false, { gateway });
+  await run("document.querySelector('#add').click()");
+  await until("document.querySelector('#label')");
+  await fill("label", "Lunch");
+  await fill("food0", item.food);
+  await fill("portion0", item.portion);
+  await fill("kcal0", String(item.kcal));
+  await click(await point("Review meal"));
+  await click(await point("Save meal"));
+  await checkLimit(run, until, /Meal not saved.*draft.*storage.*meal limit/);
+  assert.equal(await run(title), "Review meal");
+  await run("document.querySelector('dialog .actions button').click()");
+  await until("document.querySelector('#label')");
+  assert.deepEqual(
+    await run("['label','food0','portion0','kcal0'].map(id => document.getElementById(id).value)"),
+    ["Lunch", item.food, item.portion, String(item.kcal)],
+  );
+  assert.equal(calls.filter((name) => name === "meal_create").length, 1);
+});
+
+test("a limited meal edit keeps changes available for editing", async (t) => {
+  const { gateway, calls, blocked } = limitedGateway();
+  blocked.add("meal_update");
+  const { run, until, open, fill, click, point } = await journal(t, 390, true, { gateway });
+  await open("Edit");
+  await fill("label", "My edit");
+  await click(await point("Review changes"));
+  await click(await point("Save changes"));
+  await checkLimit(run, until, /Changes not saved.*draft.*storage.*edit limit/);
+  await run("document.querySelector('dialog .actions button').click()");
+  await until("document.querySelector('#label')");
+  assert.equal(await run("document.querySelector('#label').value"), "My edit");
+  assert.equal(calls.filter((name) => name === "meal_update").length, 1);
+});
+
+test("limited setup keeps the time zone form available without retrying", async (t) => {
+  const { gateway, calls, blocked } = limitedGateway();
+  blocked.add("profile_set");
+  const { origin, signIn } = await fixture(t, { gateway });
+  const { run, until } = await visit(t, 390, origin, await signIn());
+  await until("document.querySelector('#zone')");
+  await run("document.querySelector('.access button.primary').click()");
+  await checkLimit(run, until, /time zone wasn’t saved/);
+  assert.ok(await run("!!document.querySelector('.access button.primary:enabled')"));
+  assert.deepEqual(calls, ["profile_get", "profile_set"]);
+});
+
+test("limited time zone writes are distinct from failed verification", async (t) => {
+  const { gateway, calls, blocked } = limitedGateway();
+  const { run, until, fill, point, click } = await journal(t, 390, false, { gateway });
+  await run("document.querySelector('#nav-settings').click()");
+  await until("document.querySelector('#zone')");
+  await fill("zone", "Asia/Tokyo");
+  async function change() {
+    await run("[...document.querySelectorAll('button')].find(b => b.textContent === 'Review change').click()");
+    await click(await point("Change time zone"));
+  }
+  calls.length = 0;
+  blocked.add("profile_set");
+  await change();
+  await checkLimit(run, until, /time zone wasn’t changed/);
+  assert.deepEqual(calls, ["profile_set"]);
+  blocked.delete("profile_set");
+  blocked.add("profile_get");
+  await change();
+  await until("document.querySelector('[role=alert]')?.textContent.includes('Could not confirm')");
+  assert.deepEqual(calls, ["profile_set", "profile_set", "profile_get"]);
+});
 
 test("choosing the displayed date reloads newly saved meals", async (t) => {
   const { db, run, until } = await journal(t, 1280);
@@ -266,14 +394,41 @@ test("Tab keeps the focused field visible above the actions through Notes", asyn
   }
 });
 
-test("agent decisions and revocation require fresh input after review", async (t) => {
-  const { origin, run, until, fill, click, point, send } = await journal(t, 360);
+async function pairingCode(origin) {
   const request = await fetch(origin + "/api/agent/agent_request_access", {
     method: "POST",
     headers: { "X-Agent-Token": randomBytes(32).toString("hex"), "Content-Type": "application/json" },
     body: JSON.stringify({ client_name: "Test client" }),
   });
   const { request_code } = await request.json();
+  return request_code;
+}
+
+test("limited agent approval and cancellation keep the code for another review", async (t) => {
+  const { gateway, calls, blocked } = limitedGateway();
+  const { origin, run, until, fill } = await journal(t, 390, false, { gateway });
+  const code = await pairingCode(origin);
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('#code')");
+  await fill("code", code);
+  for (const [button, outcome] of [
+    ["button:last-child", /access wasn’t approved/],
+    ["button:first-child", /request wasn’t canceled/],
+  ]) {
+    blocked.delete("connection_request");
+    await run("document.querySelector('#review-code').click()");
+    await until(`document.querySelector('dialog .actions ${button}:enabled')`);
+    blocked.add("connection_request");
+    await run(`document.querySelector('dialog .actions ${button}').click()`);
+    await checkLimit(run, until, outcome);
+    assert.equal(await run("document.querySelector('#code').value"), code);
+  }
+  assert.equal(calls.filter((name) => name === "connection_request").length, 4);
+});
+
+test("agent decisions and revocation require fresh input after review", async (t) => {
+  const { origin, run, until, fill, click, point, send } = await journal(t, 360);
+  const request_code = await pairingCode(origin);
   await run("document.querySelector('#nav-agents').click()");
   await until("document.querySelector('#code')");
   await fill("code", request_code);
