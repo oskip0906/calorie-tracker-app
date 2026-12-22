@@ -9,6 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && tsc -p tsconfig.node.json && vite build",
+    "vercel-build": "tsc -p tsconfig.node.json",
     "start": "npm run build && node scripts/local.mjs",
     "mcp": "node dist/mcp/main.js",
     "test:browser": "npm run build && node --test tests/browser/*.test.mjs",

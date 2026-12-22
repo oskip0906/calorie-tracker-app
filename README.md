@@ -78,7 +78,9 @@ In **Agents**, use **Revoke access** to disconnect one agent. Wait for confirmat
 
 ## Hosted configuration
 
-The Express entry is `server.js`. Run `npm run build` to compile the app from `src/index.ts` to `dist/index.js`. Vite writes only browser assets to `public/`. The local demo is separate. To label the sign-in button, optionally set `VITE_PROVIDER_NAME` before building. This is a public display name. It does not configure authentication.
+Run `npm run build` to compile the server and build the journal. Vercel serves Vite's `public/` directory directly. Only `/api/(.*)` is rewritten to `/api/index`. The single function in `api/index.js` exports the compiled Express app directly so it receives the original path and query and parses JSON with the app's size limit. The function builder runs `npm run vercel-build` to generate `dist/index.js` and its imports before dependency tracing, even when built separately from the journal.
+
+Without server settings, known API routes return HTTP 500 with `{"error":"unavailable"}`. Unknown API paths return HTTP 404 with `{"error":"not_found"}`. The local demo is separate. To label the sign-in button, optionally set `VITE_PROVIDER_NAME` before building. This is a public display name. It does not configure authentication.
 
 Use the server environment variables in [the example](.env.example). Never put them in the browser build or the MCP client.
 
