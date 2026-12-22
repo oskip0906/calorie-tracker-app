@@ -1,211 +1,147 @@
-import { useEffect, useState } from "react";
-import { focus, Heading, Notice, validZone, warning, ZoneField, type Client } from "./ui.js";
+import { useState } from "react";
+import { Icon } from "./Icon.js";
+import supper from "./supper.svg?no-inline";
+import { focus, Heading, Notice, validZone, ZoneField, type Client } from "./ui.js";
 
-type Props = { db: Client; online: boolean };
-export function Email({
-  db,
-  online,
-  owner,
-  cancel,
-  verified,
-}: { owner?: string; cancel: () => void; verified: () => void } & Props) {
-  const [email, setEmail] = useState("");
-  const [sent, setSent] = useState(false);
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [wait, setWait] = useState(false);
-  useEffect(() => {
-    if (wait) {
-      const timer = setTimeout(() => setWait(false), 2000);
-      return () => clearTimeout(timer);
-    }
-  }, [wait]);
-  async function submit(verify: boolean) {
-    if (busy || !online) return;
-    setBusy(true);
-    setError("");
-    try {
-      if (verify) {
-        const result = await db.auth.verifyOtp({
-          email,
-          token: code,
-          type: owner ? "email_change" : "email",
-        });
-        if (
-          result.error ||
-          !result.data.user ||
-          (owner && result.data.user.id !== owner) ||
-          !result.data.user.email_confirmed_at
-        )
-          throw Error();
-        verified();
-      } else {
-        const { error } = owner
-          ? await db.auth.updateUser({ email })
-          : await db.auth.signInWithOtp({ email, options: { shouldCreateUser: false } });
-        if (error) {
-          if (owner && ["email_exists", "user_already_exists"].includes(error.code ?? "")) {
-            setError(
-              "Email already linked. Use another address or sign out to open that history. Your histories won't merge.",
-            );
-            return;
-          }
-          throw error;
-        }
-        setSent(true);
-        setWait(true);
-        setCode("");
-        focus("code");
-      }
-    } catch {
-      setError(
-        verify
-          ? "Code invalid or expired. Try again or request another code."
-          : "Could not send a code. Check the email and try again.",
-      );
-      focus(verify ? "code" : "email");
-    } finally {
-      setBusy(false);
-    }
+export type Access =
+  | "loading"
+  | "login"
+  | "expired"
+  | "failed"
+  | { db: Client; zone: string | null; denied?: boolean };
+
+// The adapter's original pairing URL is a public contract. Carry only a
+// well-formed request across the provider redirect, never a return URL.
+export const pairing = /^#connections\/([0-9A-F]{12})$/;
+const pending = "connection-request";
+
+export function restorePairing() {
+  try {
+    const hash = sessionStorage.getItem(pending);
+    sessionStorage.removeItem(pending);
+    if (!location.hash && hash && pairing.test(hash)) history.replaceState(null, "", hash);
+  } catch {
+    // The code can also be entered in Agents after sign-in.
   }
+}
+
+function signIn() {
+  try {
+    if (pairing.test(location.hash)) sessionStorage.setItem(pending, location.hash);
+  } catch {
+    // Browser storage is optional.
+  }
+  location.assign("/api/login");
+}
+
+export function providerName() {
   return (
-    <form
-      className="form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit(sent);
-      }}
-    >
-      {error && <Notice kind="bad">{error}</Notice>}
-      {sent ? (
-        <>
-          <p>Enter the six-digit code sent to {email}.</p>
-          <label className="label">
-            Verification code
-            <input
-              id="code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              required
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
-          </label>
-        </>
-      ) : (
-        <label className="label">
-          Email
-          <input
-            id="email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-        </label>
-      )}
-      <button className="primary" disabled={!online || busy}>
-        {busy ? "Checking…" : sent ? "Verify code" : "Send code"}
-      </button>
-      {sent && (
-        <button type="button" disabled={busy || wait || !online} onClick={() => void submit(false)}>
-          Resend code
-        </button>
-      )}
-      <button type="button" className="outline" disabled={busy} onClick={cancel}>
-        Cancel
-      </button>
-    </form>
+    import.meta.env.VITE_PROVIDER_NAME?.trim() ||
+    (location.hostname === "127.0.0.1" ? "local sign-in" : "OpenID Connect")
   );
 }
-export function Start({
-  db,
-  online,
-  guest,
-  lost,
-  refresh,
-}: { guest: boolean; lost: boolean; refresh: () => void } & Props) {
-  const [view, setView] = useState(guest ? "guest" : "start");
+
+export function Start({ access, online, refresh }: { access: Access; online: boolean; refresh: () => void }) {
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  useEffect(() => focus("heading"), [view]);
-  async function start() {
-    if (!validZone(zone)) {
-      setError("Choose a valid time zone from the list.");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [zoneError, setZoneError] = useState("");
+  const failed = new URLSearchParams(location.search).get("signin") === "failed";
+  const locked = busy || !online;
+
+  async function start(leave: boolean) {
+    if (typeof access === "string" || locked) return;
+    if (!leave && !validZone(zone)) {
+      setZoneError("Choose a valid time zone from the list.");
+      focus("zone");
       return;
     }
-    if (!online || busy) return;
     setBusy(true);
     setError("");
     try {
-      await navigator.locks.request("start-history", async () => {
-        const current = await db.auth.getSession();
-        if (current.error) throw current.error;
-        if (!current.data.session) {
-          const { error } = await db.auth.signInAnonymously();
-          if (error) throw error;
-        }
-        const { error } = await db.from("profiles").insert({ timezone: zone });
-        if (error && error.code !== "23505") throw error;
-        refresh();
-      });
+      if (leave) return await access.db.logout();
+      const result = await access.db.rpc("profile_set", { timezone: zone });
+      if (result.error) throw Error();
+      refresh();
     } catch {
-      setError("Could not start. Check the time zone and connection, then retry.");
+      setError(leave ? "Could not sign out. Please retry." : "Could not save the time zone. Please retry.");
     } finally {
       setBusy(false);
     }
   }
   return (
-    <div className="flow">
-      <Heading>
-        {view === "start"
-          ? "Your meal history"
-          : view === "guest"
-            ? "Start a new history"
-            : "Open existing history"}
-      </Heading>
-      <section className="card">
-        {view === "start" ? (
+    <section className="access">
+      <img src={supper} alt="" />
+      <div className="stack">
+        {access === "loading" ? (
           <>
-            {lost && (
-              <Notice kind="warn">
-                Session ended. Sign in again with your linked email. An unlinked guest history may be lost.
-              </Notice>
-            )}
-            <p>Open one private history across devices.</p>
-            <button className="primary" onClick={() => setView("guest")}>
-              Start a new history
-            </button>
-            <button className="outline" onClick={() => setView("open")}>
-              Open existing history
+            <Heading>Checking access…</Heading>
+            <p role="status">Looking for your journal.</p>
+          </>
+        ) : access === "failed" ? (
+          <>
+            <Heading>Journal unavailable</Heading>
+            <Notice kind="bad">We couldn’t check your access. Check your connection and try again.</Notice>
+            <button className="primary" disabled={!online} onClick={refresh}>
+              Retry
             </button>
           </>
-        ) : view === "guest" ? (
+        ) : typeof access === "string" ? (
           <>
-            <Notice kind="warn">
-              <strong>You could lose access permanently</strong>
-              {warning}
-            </Notice>
-            <ZoneField value={zone} change={setZone} />
-            {error && <Notice kind="bad">{error}</Notice>}
-            <button className="primary" disabled={busy || !online} onClick={() => void start()}>
-              {busy ? "Starting…" : "Confirm zone and start"}
-            </button>
-            {!guest && (
-              <button className="outline" disabled={busy} onClick={() => setView("start")}>
-                Cancel
-              </button>
+            <Heading>
+              {access === "expired" ? "Session expired" : failed ? "Sign-in failed" : "Your meal journal"}
+            </Heading>
+            {failed ? (
+              <Notice kind="bad">Sign-in was canceled or unavailable. Try again when you’re ready.</Notice>
+            ) : (
+              <p className="muted">
+                {access === "expired"
+                  ? "Sign in again to open your journal."
+                  : "Sign in to record meals and see your history across devices."}
+              </p>
             )}
+            <button className="primary" disabled={!online} onClick={signIn}>
+              Continue with {providerName()} <Icon name="arrow" />
+            </button>
+            <p className="small">Use the same account each time to open the same journal.</p>
           </>
         ) : (
-          <Email db={db} online={online} cancel={() => setView("start")} verified={refresh} />
+          <>
+            {access.denied ? (
+              <>
+                <Heading>Access denied</Heading>
+                <p>You don’t have access to this request.</p>
+                <button className="primary" disabled={locked} onClick={refresh}>
+                  Return to journal
+                </button>
+              </>
+            ) : (
+              <>
+                <Heading>Set your time zone</Heading>
+                <p>
+                  Meals are grouped by day in this time zone on all your devices. You can change it in
+                  Settings.
+                </p>
+                <ZoneField
+                  value={zone}
+                  change={(v) => {
+                    setZone(v);
+                    setZoneError("");
+                  }}
+                  error={zoneError}
+                />
+                <button className="primary" disabled={locked} onClick={() => void start(false)}>
+                  Confirm time zone
+                </button>
+              </>
+            )}
+            {error && <Notice kind="bad">{error}</Notice>}
+            <button disabled={locked} onClick={() => void start(true)}>
+              Sign out
+            </button>
+          </>
         )}
-      </section>
-    </div>
+      </div>
+    </section>
   );
 }

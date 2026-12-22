@@ -28,9 +28,8 @@ credentials*.json
 *token*.json
 .private/
 .local/
-supabase/.temp/
-supabase/.branches/
-supabase/.env*
+public/
+.vercel/
 .vscode/
 .idea/
 .DS_Store

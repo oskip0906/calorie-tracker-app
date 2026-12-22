@@ -18,18 +18,32 @@ const meal = {
 
 async function launch(t, { elicit, loseResponse = false }) {
   let saves = 0;
-  const api = createServer((request, response) => {
-    request.resume();
+  const api = createServer(async (request, response) => {
+    assert.equal(request.method, "POST");
+    assert.match(request.url, /^\/api\/agent\/agent_/);
+    assert.match(request.headers["x-agent-token"], /^[a-f0-9]{64}$/);
+    assert.match(request.headers["content-type"], /^application\/json/);
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    assert.ok(!("token" in body));
+    const expires_at = "2026-11-02T05:30:00Z";
+    const receipt = {
+      status: "saved",
+      operation_id: body.operation_id,
+      saved_at: "2026-11-01T05:30:00Z",
+      meal_id: "91a403dc-302d-4840-b047-df408ee08f9c",
+    };
     response.setHeader("Content-Type", "application/json");
     if (request.url.endsWith("/agent_save")) {
       saves++;
       if (loseResponse) response.writeHead(504).end("{}");
-      else response.end(JSON.stringify({ status: "saved" }));
+      else response.end(JSON.stringify(receipt));
     } else if (request.url.endsWith("/agent_status")) {
-      response.end(JSON.stringify({ status: "connected", timezone: "UTC" }));
+      response.end(JSON.stringify({ status: "connected", timezone: "UTC", expires_at }));
     } else if (request.url.endsWith("/agent_operation_status")) {
-      response.end(JSON.stringify({ status: "saved" }));
-    } else response.end(JSON.stringify({ request_code: "SYNTHETIC" }));
+      response.end(JSON.stringify(receipt));
+    } else response.end(JSON.stringify({ request_code: "123456789ABC", expires_at }));
   });
   api.listen(0, "127.0.0.1");
   await once(api, "listening");
@@ -48,8 +62,7 @@ async function launch(t, { elicit, loseResponse = false }) {
       env: {
         // connect must find Windows whoami.exe and icacls.exe without PATH.
         PATH: dir,
-        SUPABASE_URL: "http://127.0.0.1:" + api.address().port,
-        SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
+        CALORIE_TRACKER_URL: "http://127.0.0.1:" + api.address().port,
         CALORIE_TRACKER_AGENT_FILE: join(dir, "agent.json"),
       },
     }),

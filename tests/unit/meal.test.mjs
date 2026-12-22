@@ -11,6 +11,9 @@ test("text-only meals use explicit estimates and unambiguous timestamps", () => 
   assert.equal(valid.items[0].food, "Soup");
   for (const invalid of [
     { label: " " },
+    { label: "Soup\0" },
+    { label: "\ud800" },
+    { notes: "ftp://example.invalid/a" },
     { label: "a".repeat(201) },
     { items: [] },
     { items: Array(51).fill(item) },

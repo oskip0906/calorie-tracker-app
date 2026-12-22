@@ -8,22 +8,30 @@ import {
   McpError,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { createClient } from "@supabase/supabase-js";
+import { inputLimit, readJson } from "../shared/http.js";
+import { agent } from "../shared/operations.js";
 import { z } from "zod";
-import { config, host, port } from "../shared/local.js";
-import { mealSchema, plain } from "../shared/validation.js";
+import { instant, mealSchema, plain } from "../shared/validation.js";
 import { estimate, timestamp, total, type Meal, type Period } from "../shared/meal.js";
 import { readToken, storeToken } from "./grant.js";
 
 const server = new Server({ name: "calorie-tracker", version: "1.0.0" }, { capabilities: { tools: {} } });
-const { url, key } = config();
-const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+const configured = process.env.CALORIE_TRACKER_URL || "http://127.0.0.1:3000";
+const parsed = URL.canParse(configured) ? new URL(configured) : undefined;
+if (
+  !parsed ||
+  (configured !== parsed.origin && configured !== parsed.origin + "/") ||
+  (parsed.protocol !== "https:" &&
+    !(parsed.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(parsed.hostname)))
+)
+  throw Error("CALORIE_TRACKER_URL must be an HTTPS origin or HTTP literal loopback origin");
+const url = parsed.origin;
 let token = await readToken(url);
 let draft: { id: string; meal: Meal; summary: string; accepted: boolean; unknown: boolean } | undefined;
 let busy = false;
 const query = z.strictObject({
   date: z.iso.date(),
-  cursor: z.strictObject({ occurred_at: z.iso.datetime({ offset: true }), id: z.uuid() }).optional(),
+  cursor: z.strictObject({ occurred_at: instant, id: z.uuid() }).optional(),
 });
 const tools = {
   connect: [
@@ -61,18 +69,32 @@ function result(value: unknown, isError = false) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], isError };
 }
 class Rejected extends Error {}
-async function call(name: string, args: Record<string, unknown> = {}) {
-  const response = await db.rpc(name, { token, ...args }).abortSignal(AbortSignal.timeout(12000));
-  if (response.error) {
-    if (response.status >= 400 && response.status < 500 && response.status !== 408)
+async function call<K extends keyof typeof agent>(
+  name: K,
+  args: z.input<(typeof agent)[K]["input"]>,
+  grant = token,
+): Promise<z.output<(typeof agent)[K]["output"]>> {
+  const body = JSON.stringify(args);
+  if (Buffer.byteLength(body) > inputLimit) throw new Rejected("Request too large.");
+  const response = await fetch(`${url}/api/agent/${name}`, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(12000),
+    headers: { "Content-Type": "application/json", "X-Agent-Token": grant ?? "" },
+    body,
+  });
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)
       throw new Rejected(
-        response.error.message === "Operation conflict"
-          ? "Operation conflict"
-          : "Request rejected. Check access and meal details.",
+        response.status === 409 ? "Operation conflict" : "Request rejected. Check access and meal details.",
       );
     throw Error();
   }
-  return response.data;
+  const result = agent[name].output.parse(await readJson(response));
+  if ("operation_id" in result && (!("operation_id" in args) || result.operation_id !== args.operation_id))
+    throw Error();
+  return result as z.output<(typeof agent)[K]["output"]>;
 }
 function summary(meal: Meal, zone: string) {
   return [
@@ -86,11 +108,11 @@ function summary(meal: Meal, zone: string) {
 async function run(name: keyof typeof tools, input: unknown, signal: AbortSignal) {
   if (name === "connect") {
     const next = randomBytes(32).toString("hex");
-    const request = await call("agent_request_access", { ...tools.connect[1].parse(input), token: next });
+    const request = await call("agent_request_access", tools.connect[1].parse(input), next);
     await storeToken(url, next);
     token = next;
     draft = undefined;
-    return result({ ...request, link: `http://${host}:${port}/#connections/${request.request_code}` });
+    return result({ ...request, link: `${url}/#connections/${request.request_code}` });
   }
   if (!token) return result("Use connect first.", true);
   if (name === "operation_status") {
@@ -114,7 +136,7 @@ async function run(name: keyof typeof tools, input: unknown, signal: AbortSignal
       next_cursor: last && data.has_more ? { occurred_at: last.occurred_at, id: last.id } : null,
     });
   }
-  const status = await call("agent_status");
+  const status = await call("agent_status", {});
   if (name === "connection_status") return result(status);
   if (status.status !== "connected" || !status.timezone) return result("Approval required.", true);
   if (draft?.unknown)

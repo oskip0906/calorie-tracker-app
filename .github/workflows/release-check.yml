@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [dev, main]
   push:
-    branches: [main]
+    branches: [dev, main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,12 +20,3 @@ jobs:
           node-version: "26"
       - run: npm ci
       - run: npm test
-      - id: supabase
-        run: npm run setup
-        timeout-minutes: 15
-      - run: npm run test:db
-        timeout-minutes: 5
-      - name: Stop local Supabase
-        if: always() && steps.supabase.outcome != 'skipped'
-        run: npm run stop
-        timeout-minutes: 3

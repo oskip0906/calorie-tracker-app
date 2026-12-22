@@ -1,80 +1,125 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createClient, type User } from "@supabase/supabase-js";
+import { createClient, getSession } from "./api.js";
 import { Icon } from "./Icon.js";
-import { Heading, Notice, type Client } from "./ui.js";
-import { Start } from "./Access.js";
+import { Notice } from "./ui.js";
+import { Start, restorePairing, type Access } from "./Access.js";
 import { Journal } from "./Journal.js";
+import { useAppearance } from "./appearance.js";
+import tomato from "./favicon.svg?no-inline";
 import "../styles/base.css";
 
-type Access = "loading" | "start" | "failed" | "incomplete" | { user: User; zone: string };
-function App({ db }: { db: Client }) {
+restorePairing();
+
+function App() {
   const [access, setAccess] = useState<Access>("loading");
-  const [lost, setLost] = useState(false);
+  const [navigation, setNavigation] = useState<HTMLDivElement | null>(null);
+  const { theme, setTheme, dark } = useAppearance();
+  const switchTheme = dark ? "Switch to light theme" : "Switch to dark theme";
   const [online, setOnline] = useState(navigator.onLine);
   const generation = useRef(0);
-  const identity = useRef<string | null>(null);
+  const active = useRef<(() => void) | null>(null);
+  const expiry = useRef<number | undefined>(undefined);
+
+  const invalidate = useCallback((expired = true) => {
+    generation.current++;
+    active.current = null;
+    clearTimeout(expiry.current);
+    history.replaceState(null, "", "/");
+    setAccess(expired ? "expired" : "login");
+  }, []);
+
   const check = useCallback(async () => {
     const version = ++generation.current;
+    active.current = null;
+    clearTimeout(expiry.current);
     setAccess("loading");
     try {
-      const { data, error } = await db.auth.getSession();
-      if (error) throw error;
+      const session = await getSession();
       if (version !== generation.current) return;
-      if (!data.session) {
-        setAccess("start");
+      if (!session) {
+        setAccess("login");
         return;
       }
-      const user = await db.auth.getUser();
-      if (user.error || !user.data.user) throw Error();
-      const profile = await db.from("profiles").select("timezone").maybeSingle();
+      const db = createClient(
+        session,
+        () => version === generation.current,
+        (reason) => {
+          if (reason !== "denied") return invalidate(reason === "expired");
+          history.replaceState(null, "", "/");
+          setAccess({ db, zone: null, denied: true });
+        },
+      );
+      function schedule() {
+        clearTimeout(expiry.current);
+        const remaining = db.expiresAt() - Date.now();
+        const delay = remaining > 300_000 ? remaining - 15_000 : remaining;
+        expiry.current = window.setTimeout(verify, Math.min(86400_000, Math.max(1000, delay)));
+      }
+      async function verify() {
+        if (active.current !== verify) return;
+        try {
+          await db.verify();
+        } catch {
+          // Losing connectivity is not a refused grant. Hide expired private
+          // data, but offer Retry instead of asking for another sign-in.
+          if (active.current === verify && Date.now() >= db.expiresAt()) {
+            generation.current++;
+            active.current = null;
+            setAccess("failed");
+          }
+        }
+        if (active.current === verify) schedule();
+      }
+      active.current = verify;
+      schedule();
+      const profile = await db.rpc("profile_get", {});
+      if (version !== generation.current || profile.status === 403) return;
       if (profile.error) throw Error();
-      if (version !== generation.current) return;
-      identity.current = user.data.user.id;
-      setAccess(profile.data ? { user: user.data.user, zone: profile.data.timezone } : "incomplete");
-      setLost(false);
+      setAccess({ db, zone: profile.data.timezone });
     } catch {
-      if (version === generation.current) setAccess("failed");
+      if (version === generation.current) {
+        active.current = null;
+        setAccess("failed");
+      }
     }
-  }, [db]);
+  }, [invalidate]);
+
   useEffect(() => {
     void check();
-    let expiry: number | undefined;
-    const {
-      data: { subscription },
-    } = db.auth.onAuthStateChange((event, session) => {
-      clearTimeout(expiry);
-      if (event === "SIGNED_OUT") {
-        generation.current++;
-        identity.current = null;
-        setAccess("start");
-        setLost(true);
-        history.replaceState(null, "", "/");
-      } else if (session) {
-        if (identity.current && session.user.id !== identity.current) {
-          identity.current = null;
-          setAccess("loading");
-          setTimeout(() => void check());
-        }
-        if (session.expires_at)
-          expiry = window.setTimeout(() => void check(), Math.max(0, session.expires_at * 1000 - Date.now()));
-      }
-    });
-    const network = () => setOnline(navigator.onLine);
-    window.addEventListener("offline", network);
-    window.addEventListener("online", network);
-    return () => {
-      subscription.unsubscribe();
-      clearTimeout(expiry);
-      window.removeEventListener("online", network);
-      window.removeEventListener("offline", network);
+    const storage = (event: StorageEvent) => {
+      if (event.key === "calorie-logout" && event.newValue && active.current) invalidate(false);
     };
-  }, [db, check]);
+    const network = () => setOnline(navigator.onLine);
+    function verify() {
+      if (!document.hidden && navigator.onLine) active.current?.();
+    }
+    window.addEventListener("storage", storage);
+    window.addEventListener("online", network);
+    window.addEventListener("online", verify);
+    window.addEventListener("focus", verify);
+    window.addEventListener("offline", network);
+    window.addEventListener("pageshow", verify);
+    document.addEventListener("visibilitychange", verify);
+    return () => {
+      generation.current++;
+      active.current = null;
+      clearTimeout(expiry.current);
+      window.removeEventListener("storage", storage);
+      window.removeEventListener("online", network);
+      window.removeEventListener("online", verify);
+      window.removeEventListener("focus", verify);
+      window.removeEventListener("offline", network);
+      window.removeEventListener("pageshow", verify);
+      document.removeEventListener("visibilitychange", verify);
+    };
+  }, [check, invalidate]);
+
   return (
     <>
       <a
         href="#app"
-        className="jump"
+        className="skip"
         onClick={(e) => {
           e.preventDefault();
           document.getElementById("app")?.focus();
@@ -82,61 +127,47 @@ function App({ db }: { db: Client }) {
       >
         Skip to content
       </a>
-      <header className="bar">
-        <div className="wrap split">
+      <header>
+        <div className="wrap">
           <span className="brand">
-            <span className="mark">
-              <Icon name="book" />
-            </span>
+            <img src={tomato} width="37" height="37" alt="" />
             Calorie Tracker
           </span>
-          <div id="navigation" />
+          <div id="navigation" ref={setNavigation} />
+          <button
+            className="icon"
+            aria-label={switchTheme}
+            title={switchTheme}
+            onClick={() => setTheme(dark ? "light" : "dark")}
+          >
+            <Icon name={dark ? "noon" : "night"} />
+          </button>
         </div>
       </header>
       <main className="wrap" id="app" tabIndex={-1}>
-        {!online && <Notice kind="warn">Offline. Changes are disabled until you reconnect.</Notice>}
-        {access === "loading" ? (
-          <Heading>Checking access…</Heading>
-        ) : access === "failed" ? (
-          <div className="flow">
-            <Heading>History unavailable</Heading>
-            <button className="outline" onClick={() => void check()}>
-              Retry
-            </button>
-          </div>
-        ) : typeof access === "string" ? (
-          <Start
-            key={access}
-            guest={access === "incomplete"}
-            lost={lost}
-            db={db}
-            online={online}
-            refresh={() => void check()}
-          />
-        ) : (
+        {typeof access === "object" && access.zone && navigation ? (
           <Journal
-            key={access.user.id}
-            db={db}
-            user={access.user}
+            db={access.db}
             initialZone={access.zone}
             online={online}
-            refreshAccess={() => void check()}
+            navigation={navigation}
+            theme={theme}
+            setTheme={setTheme}
           />
+        ) : (
+          <>
+            {!online && <Notice kind="warn">You’re offline. Reconnect to continue.</Notice>}
+            <Start
+              key={typeof access === "string" ? access : access.denied ? "denied" : "zone"}
+              access={access}
+              online={online}
+              refresh={check}
+            />
+          </>
         )}
       </main>
     </>
   );
 }
 
-const root = createRoot(document.getElementById("root")!);
-try {
-  const { url, key } = await (await fetch("/api/config")).json();
-  root.render(<App db={createClient(url, key, { auth: { detectSessionInUrl: false } })} />);
-} catch {
-  root.render(
-    <main className="wrap">
-      <Heading>History unavailable</Heading>
-      <button onClick={() => location.reload()}>Retry</button>
-    </main>,
-  );
-}
+createRoot(document.getElementById("root")!).render(<App />);
