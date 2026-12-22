@@ -19,13 +19,13 @@ function createRuntime(settings: Settings) {
 }
 
 export function installRoutes(app: Express, loadSettings: () => Settings, staticRoot?: string) {
-  // Expose every route during build inspection. Validate before serving even health.
+  // Unknown routes can return 404 before the hosted environment is configured.
   let cached: ReturnType<typeof createRuntime> | undefined;
   const runtime = () => (cached ??= createRuntime(loadSettings()));
   app.disable("x-powered-by");
   app.disable("etag");
   app.enable("case sensitive routing");
-  app.use((req, res, next) => {
+  app.use((_req, res, next) => {
     res.set({
       "Content-Security-Policy":
         "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -33,6 +33,9 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
     });
+    next();
+  });
+  const checkRequest: RequestHandler = (req, res, next) => {
     if (
       req.headers.host !== runtime().host ||
       req.headers.authorization !== undefined ||
@@ -42,17 +45,17 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
       return;
     }
     next();
-  });
-  app.get("/api/health", (_req, res) => {
+  };
+  app.get("/api/health", checkRequest, (_req, res) => {
     res.json({ ok: true });
   });
-  app.use("/api", express.json({ limit: inputLimit, inflate: false }));
+  const parseJson = express.json({ limit: inputLimit, inflate: false });
   const checkOrigin: RequestHandler = (req, res, next) => runtime().auth.checkOrigin(req, res, next);
-  app.get("/api/login", checkOrigin, (req, res) => runtime().auth.login(req, res));
-  app.get("/api/callback", (req, res) => runtime().auth.callback(req, res));
-  app.get("/api/session", checkOrigin, (req, res) => runtime().auth.session(req, res));
-  app.post("/api/logout", (req, res) => runtime().auth.logout(req, res));
-  app.post("/api/browser/:name", async (req, res) => {
+  app.get("/api/login", checkRequest, parseJson, checkOrigin, (req, res) => runtime().auth.login(req, res));
+  app.get("/api/callback", checkRequest, parseJson, (req, res) => runtime().auth.callback(req, res));
+  app.get("/api/session", checkRequest, parseJson, checkOrigin, (req, res) => runtime().auth.session(req, res));
+  app.post("/api/logout", checkRequest, parseJson, (req, res) => runtime().auth.logout(req, res));
+  app.route("/api/browser/:name").post(checkRequest, parseJson, async (req, res) => {
     const { auth, gateway } = runtime();
     const identity = await auth.authorizeBrowser(req, res);
     if (!identity) return;
@@ -73,7 +76,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
     }
     res.status(result.status).json(result.body);
   });
-  app.post("/api/agent/:name", async (req, res) => {
+  app.route("/api/agent/:name").post(checkRequest, parseJson, async (req, res) => {
     const agentToken = req.get("X-Agent-Token") ?? "";
     if (
       req.headers.origin ||
@@ -87,7 +90,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
     const result = await runtime().gateway(req.params.name, req.body, { agentToken });
     res.status(result.status).json(result.body);
   });
-  if (staticRoot) app.use(express.static(staticRoot));
+  if (staticRoot) app.use(checkRequest, express.static(staticRoot));
   app.use((_req, res) => {
     res.status(404).json({ error: "not_found" });
   });
