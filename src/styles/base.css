@@ -703,6 +703,19 @@ td:last-child {
 .access .title {
   margin-bottom: 0;
 }
+.text-link {
+  justify-self: start;
+  color: var(--action);
+  font-weight: 620;
+  text-underline-offset: 0.2em;
+}
+.privacy {
+  max-width: 44rem;
+  gap: 28px;
+}
+.privacy section {
+  gap: 10px;
+}
 .notice {
   border-radius: 16px;
   padding: 14px 16px;

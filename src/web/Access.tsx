@@ -49,6 +49,9 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
   const [zoneError, setZoneError] = useState("");
   const failed = new URLSearchParams(location.search).get("signin") === "failed";
   const locked = busy || !online;
+  const description = (
+    <p className="muted">Calorie Tracker lets you log meals, add up calories and review your history.</p>
+  );
 
   async function start(leave: boolean) {
     if (typeof access === "string" || locked || (full && !leave)) return;
@@ -84,6 +87,7 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
         ) : access === "failed" ? (
           <>
             <Heading>Journal unavailable</Heading>
+            {description}
             <Notice kind="bad">We couldn’t check your access. Check your connection and try again.</Notice>
             <button className="primary" disabled={!online} onClick={refresh}>
               Retry
@@ -94,19 +98,13 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
             <Heading>
               {access === "expired" ? "Session expired" : failed ? "Sign-in failed" : "Your meal journal"}
             </Heading>
-            {failed ? (
+            {description}
+            {failed && (
               <Notice kind="bad">Sign-in was canceled or unavailable. Try again when you’re ready.</Notice>
-            ) : (
-              <p className="muted">
-                {access === "expired"
-                  ? "Sign in again to open your journal."
-                  : "Sign in to record meals and see your history across devices."}
-              </p>
             )}
             <button className="primary" disabled={!online} onClick={signIn}>
               Continue with {providerName()} <Icon name="arrow" />
             </button>
-            <p className="small">Use the same account each time to open the same journal.</p>
           </>
         ) : (
           <>
@@ -151,6 +149,9 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
               Sign out
             </button>
           </>
+        )}
+        {typeof access === "string" && access !== "loading" && (
+          <a className="text-link" href="/privacy.html">Privacy</a>
         )}
       </div>
     </section>
