@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fixture } from "../helpers.mjs";
+import { createGateway } from "../../scripts/gateway.mjs";
 import { chrome } from "./chrome.mjs";
 
 const item = { food: "Soup", portion: "1 bowl", kcal: 120 };
@@ -10,19 +11,25 @@ const meal = { label: "Lunch", occurred_at: new Date().toISOString(), notes: "",
 const action = "document.querySelector('dialog .actions button:last-child')";
 const title = "document.querySelector('#dialog-title')?.textContent";
 
-async function journal(t, width, seed = false, options) {
-  const { origin, signIn } = await fixture(t, options);
-  const db = await signIn();
-  await db("profile_set", { timezone: "UTC" });
-  const entry = seed && (await db("meal_create", { meal }));
+async function visit(t, width, origin, db) {
   const page = await chrome(t);
-  const { send, run, until, size } = page;
+  const { send, size } = page;
   await size(width, width < 600 ? 800 : 900);
   for (const pair of db.headers.Cookie.split("; ")) {
     const [name, value] = pair.split("=");
     await send("Network.setCookie", { url: origin, name, value, httpOnly: true });
   }
   await send("Page.navigate", { url: origin });
+  return page;
+}
+
+async function journal(t, width, seed = false, options) {
+  const { origin, signIn } = await fixture(t, options);
+  const db = await signIn();
+  await db("profile_set", { timezone: "UTC" });
+  const entry = seed && (await db("meal_create", { meal }));
+  const page = await visit(t, width, origin, db);
+  const { send, run, until } = page;
   await until("document.querySelector('#add:enabled')");
   async function fill(id, text) {
     await run(`document.getElementById('${id}').select()`);
@@ -42,6 +49,63 @@ async function journal(t, width, seed = false, options) {
   }
   return { ...page, db, entry, origin, fill, point, open };
 }
+
+function limitedGateway(limits) {
+  const calls = [];
+  function gateway(config) {
+    const app = createGateway({ ...config, limits });
+    return (req, res) => {
+      calls.push(req.url.split("/").at(-1));
+      app(req, res);
+    };
+  }
+  return { gateway, calls };
+}
+
+test("full profile setup stops after one attempt and offers sign out", async (t) => {
+  const { gateway, calls } = limitedGateway({ accounts: 1 });
+  const { origin, signIn } = await fixture(t, { gateway });
+  const alice = await signIn();
+  await alice("profile_set", { timezone: "UTC" });
+  calls.length = 0;
+  const bob = await signIn("bob");
+  const { run, until } = await visit(t, 390, origin, bob);
+  await until("document.querySelector('#zone')");
+  await run("document.querySelector('.access button.primary').click()");
+  await until("document.querySelector('h1')?.textContent === 'Calorie Tracker is full'");
+  assert.deepEqual(await run("[...document.querySelectorAll('.access button')].map(b => b.textContent)"), [
+    "Sign out",
+  ]);
+  await run("window.dispatchEvent(new Event('focus'))");
+  await run("document.querySelector('.access button:enabled').click()");
+  await until("document.querySelector('h1')?.textContent === 'Your meal journal'");
+  assert.deepEqual(calls, ["profile_get", "profile_set"]);
+  assert.deepEqual(await bob("profile_get"), { timezone: null });
+});
+
+test("a limited meal create keeps the review and editable draft", async (t) => {
+  const { gateway, calls } = limitedGateway({ storageFull: true });
+  const { run, until, fill, point, click } = await journal(t, 390, false, { gateway });
+  await run("document.querySelector('#add').click()");
+  await until("document.querySelector('#label')");
+  await fill("label", "Lunch");
+  await fill("food0", item.food);
+  await fill("portion0", item.portion);
+  await fill("kcal0", String(item.kcal));
+  await click(await point("Review meal"));
+  await click(await point("Save meal"));
+  await until("document.querySelector('dialog [role=alert]')");
+  const message = await run("document.querySelector('dialog [role=alert]').textContent");
+  assert.match(message, /not saved.*100 new meals in 24 hours.*20,000.*storage/);
+  assert.equal(await run(title), "Review meal");
+  await run("document.querySelector('dialog .actions button').click()");
+  await until("document.querySelector('#label')");
+  assert.deepEqual(
+    await run("['label','food0','portion0','kcal0'].map(id => document.getElementById(id).value)"),
+    ["Lunch", item.food, item.portion, String(item.kcal)],
+  );
+  assert.equal(calls.filter((name) => name === "meal_create").length, 1);
+});
 
 test("choosing the displayed date reloads newly saved meals", async (t) => {
   const { db, run, until } = await journal(t, 1280);

@@ -62,7 +62,7 @@ function history(body, timezone, entries) {
   };
 }
 
-export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, now = Date.now }) {
+export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, now = Date.now, limits = {} }) {
   const app = express();
   const accounts = new Map();
   const grants = new Map();
@@ -110,11 +110,14 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
     if (op === "profile_set") {
       const { timezone } = body;
       if (account) account.timezone = timezone;
-      else accounts.set(owner, { timezone, meals: new Map(), receipts: new Map() });
+      else {
+        if (accounts.size >= (limits.accounts ?? 2)) fail(409, "full");
+        accounts.set(owner, { timezone, meals: new Map(), receipts: new Map(), created: [] });
+      }
       return { timezone };
     }
     if (!account) fail(409, "profile_required");
-    const { timezone, meals, receipts } = account;
+    const { timezone, meals, receipts, created } = account;
     const date = new Intl.DateTimeFormat("en-CA", {
       timeZone: timezone,
       year: "numeric",
@@ -125,6 +128,15 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
       return { ...row, total_kcal: total([row]), day: date.format(new Date(row.occurred_at)) };
     }
     function save(meal, id = randomUUID(), revision = 1) {
+      if (revision === 1) {
+        while (created.length && created[0] <= time - 86400000) created.shift();
+        if (
+          created.length >= (limits.daily ?? 100) ||
+          meals.size >= (limits.meals ?? 20000) ||
+          limits.storageFull
+        ) fail(429);
+        created.push(time);
+      }
       const row = { ...meal, occurred_at: utcInstant(meal.occurred_at), notes: meal.notes ?? "", id, revision };
       meals.set(id, row);
       return row;
@@ -244,7 +256,10 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
   });
   app.use((err, _req, res, _next) => {
     const status = codes.has(err.status) ? err.status : 500;
-    const error = err.code === "profile_required" ? err.code : codes.get(status) ?? "unavailable";
+    const error =
+      status === 409 && (err.code === "profile_required" || err.code === "full")
+        ? err.code
+        : codes.get(status) ?? "unavailable";
     res.status(status).json({ error });
   });
   return app;

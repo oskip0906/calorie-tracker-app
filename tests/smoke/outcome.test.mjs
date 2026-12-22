@@ -16,7 +16,7 @@ const meal = {
   items: [{ food: "Soup", portion: "1 cup", kcal: 1 }],
 };
 
-async function launch(t, { elicit, loseResponse = false }) {
+async function launch(t, { elicit, saveStatus = 200 }) {
   let saves = 0;
   const api = createServer(async (request, response) => {
     assert.equal(request.method, "POST");
@@ -37,8 +37,7 @@ async function launch(t, { elicit, loseResponse = false }) {
     response.setHeader("Content-Type", "application/json");
     if (request.url.endsWith("/agent_save")) {
       saves++;
-      if (loseResponse) response.writeHead(504).end("{}");
-      else response.end(JSON.stringify(receipt));
+      response.writeHead(saveStatus).end(JSON.stringify(receipt));
     } else if (request.url.endsWith("/agent_status")) {
       response.end(JSON.stringify({ status: "connected", timezone: "UTC", expires_at }));
     } else if (request.url.endsWith("/agent_operation_status")) {
@@ -78,7 +77,7 @@ async function launch(t, { elicit, loseResponse = false }) {
 }
 
 test("an uncertain save requires a receipt check before retry or correction", async (t) => {
-  const { call, saveCount } = await launch(t, { loseResponse: true });
+  const { call, saveCount } = await launch(t, { saveStatus: 504 });
   const { draft_id } = await call("preview_meal", meal);
   const unknown = await call("save_meal", { draft_id }, true);
   assert.equal(unknown.operation_id, draft_id);
@@ -88,6 +87,18 @@ test("an uncertain save requires a receipt check before retry or correction", as
   assert.equal(saveCount(), 1);
   assert.equal((await call("operation_status", { operation_id: draft_id })).status, "saved");
   assert.notEqual((await call("preview_meal", meal)).draft_id, draft_id);
+});
+
+test("a 429 with a matching receipt body is an error and blocks automatic resubmission", async (t) => {
+  const { call, saveCount } = await launch(t, { saveStatus: 429 });
+  const { draft_id } = await call("preview_meal", meal);
+  const outcome = await call("save_meal", { draft_id }, true);
+  assert.equal(outcome.operation_id, draft_id);
+  assert.match(outcome.message, /429.*limit.*operation_status/);
+  assert.doesNotMatch(JSON.stringify(outcome), /saved|meal_id|Refresh Today/);
+  await call("save_meal", { draft_id }, true);
+  assert.equal(saveCount(), 1);
+  assert.equal((await call("operation_status", { operation_id: draft_id })).status, "saved");
 });
 
 test("confirmation timeout sends no save and allows confirmation of the same draft again", async (t) => {

@@ -1,6 +1,6 @@
 import type { Settings } from "./config.js";
 import { agent, browser, type Operation } from "../shared/operations.js";
-import { inputLimit, readJson } from "../shared/http.js";
+import { inputLimit, profileFull, readJson } from "../shared/http.js";
 
 type Credential = { idToken: string } | { agentToken: string };
 type Reply = { status: number; body: unknown };
@@ -50,6 +50,9 @@ export function createGatewayClient(config: Settings) {
         body,
       });
       if (response.status !== 200) {
+        if (name === "profile_set" && response.status === 409) {
+          return (await profileFull(response)) ? { status: 409, body: { error: "full" } } : rejected(409);
+        }
         await response.body?.cancel();
         return rejected(response.status);
       }
