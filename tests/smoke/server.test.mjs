@@ -11,7 +11,7 @@ test("site serves only static assets and same-origin API, without public configu
   const page = await fetch(base);
   const policy = page.headers.get("content-security-policy");
   assert.match(policy, /frame-ancestors 'none'/);
-  assert.doesNotMatch(policy, /'unsafe-eval'/);
+  assert.doesNotMatch(policy, /'unsafe-(eval|inline)'/);
   const html = await page.text();
   assert.match(html, /<title>Calorie Tracker<\/title>/);
   const asset = html.match(/src="(\/assets\/[^"]+\.js)"/)[1];
@@ -24,6 +24,12 @@ test("site serves only static assets and same-origin API, without public configu
   assert.equal((await fetch(base + "/api/config")).status, 404);
   assert.match(policy, /connect-src 'self';/);
   const script = await (await fetch(base + asset)).text();
+  const plate = script.match(/\/assets\/supper-[\w-]+\.svg/)?.[0];
+  assert.ok(plate, "Expected the journal illustration to be served from the app");
+  const drawing = await fetch(base + plate);
+  assert.equal(drawing.status, 200);
+  assert.match(drawing.headers.get("content-type"), /^image\/svg\+xml/);
+  assert.doesNotMatch(script, /data:image\/svg/);
   assert.doesNotMatch(script, /CF-Access-Client|X-App-Key|X-Agent-Token|GATEWAY_ORIGIN|OIDC_CLIENT_SECRET/i);
   for (const secret of Object.values(config)) assert.ok(!script.includes(secret));
   assert.deepEqual(await (await fetch(base + "/api/health")).json(), { ok: true });

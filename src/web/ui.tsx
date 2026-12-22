@@ -1,14 +1,19 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { estimate, timestamp, total, type Meal } from "../shared/meal.js";
+import { local, total, type Meal } from "../shared/meal.js";
 import { Icon } from "./Icon.js";
 export type { Client } from "./api.js";
 
 export function focus(id: string) {
   requestAnimationFrame(() => document.getElementById(id)?.focus());
 }
-export function Heading({ children, right }: { children: ReactNode; right?: ReactNode }) {
+
+export function Heading({ children, right }: { children: string; right?: ReactNode }) {
+  useLayoutEffect(() => {
+    document.title = children + " · Calorie Tracker";
+    document.getElementById("heading")?.focus({ preventScroll: true });
+  }, [children]);
   return (
-    <div className="split pageHeading">
+    <div className="between title">
       <h1 tabIndex={-1} id="heading">
         {children}
       </h1>
@@ -16,27 +21,26 @@ export function Heading({ children, right }: { children: ReactNode; right?: Reac
     </div>
   );
 }
+
 export function Notice({ children, kind = "" }: { children: ReactNode; kind?: "warn" | "bad" | "ok" | "" }) {
+  const tone = kind === "warn" ? "warning" : kind === "bad" ? "error" : "";
   return (
-    <div className={"banner " + kind} role={kind === "bad" ? "alert" : undefined}>
-      <Icon name={kind === "ok" ? "check" : kind ? "warn" : "info"} />
-      <div>{children}</div>
+    <div className={"notice " + tone} role={kind === "bad" ? "alert" : undefined}>
+      {children}
     </div>
   );
 }
-export function Modal({
-  title,
-  children,
-  cancel,
-  busy = false,
-  wide = false,
-}: {
+
+type DialogProps = {
   title: string;
   children: ReactNode;
+  actions: ReactNode;
   cancel: () => void;
   busy?: boolean;
   wide?: boolean;
-}) {
+};
+
+export function Modal({ title, children, actions, cancel, busy = false, wide = false }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
@@ -46,8 +50,11 @@ export function Modal({
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.scrollTop = 0;
-    dialog.querySelector<HTMLElement>("[data-first],input:not(:disabled),button:not(:disabled)")?.focus();
+    const initial = dialog.querySelector<HTMLElement>("[data-first]");
+    if (initial) initial.focus();
+    else dialog.querySelector("h2")?.focus({ preventScroll: true });
   }, [title]);
+
   return (
     <dialog
       className={wide ? "wide" : ""}
@@ -57,79 +64,152 @@ export function Modal({
         e.preventDefault();
         if (!busy) cancel();
       }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const stops = event.currentTarget.querySelectorAll<HTMLElement>(
+          "button:enabled, input:enabled, textarea:enabled, select:enabled",
+        );
+        const first = stops[0],
+          last = stops[stops.length - 1];
+        if (!first || !last) {
+          event.preventDefault();
+        } else if (
+          event.shiftKey &&
+          (document.activeElement === first || document.activeElement?.id === "dialog-title")
+        ) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }}
     >
-      <div className="stack">
-        <h2 id="dialog-title">{title}</h2>
+      <div className="dialog-body stack">
+        <div className="between">
+          <h2 id="dialog-title" tabIndex={-1}>
+            {title}
+          </h2>
+          <button type="button" className="icon" aria-label="Close" disabled={busy} onClick={cancel}>
+            <Icon name="close" />
+          </button>
+        </div>
         {children}
       </div>
+      <div className="actions">{actions}</div>
     </dialog>
   );
 }
-export function NumberLabel({ value, hero = false }: { value: number; hero?: boolean }) {
-  const number = estimate(value).split(" ")[0]!;
+
+export function pretty(
+  day: string,
+  options: Intl.DateTimeFormatOptions = {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  },
+) {
+  return new Date(day + "T12:00Z").toLocaleDateString("en-US", { ...options, timeZone: "UTC" });
+}
+
+export function stamp(instant: string, zone: string, precise = false) {
+  const { date, time, offset } = local(instant, zone);
+  const seconds = instant.match(/T\d\d:\d\d(:\d\d(?:\.\d+)?)/)?.[1] ?? "";
+  return `${pretty(date)} · ${time}${precise ? seconds : seconds.slice(0, 3)} ${zone} (UTC${offset})`;
+}
+
+export function kcal(value: number) {
+  return Math.round(value).toLocaleString("en-US");
+}
+
+export function Estimate({ value }: { value: number }) {
   return (
-    <span className={hero ? "amount" : "num"}>
-      <span className="sr">about {number.slice(1)} kilocalories</span>
-      {hero ? (
-        <>
-          <strong aria-hidden>{number}</strong>
-          <b aria-hidden>kcal</b>
-        </>
-      ) : (
-        <span aria-hidden>{estimate(value)}</span>
-      )}
+    <span className="estimate">
+      <span className="sr">About {kcal(value)} kilocalories</span>
+      <span aria-hidden="true">
+        ≈{kcal(value)} <small>kcal</small>
+      </span>
     </span>
   );
 }
-export function Items({ meal }: { meal: Meal }) {
+
+export function Items({ meal, precise = false }: { meal: Meal; precise?: boolean }) {
   return (
-    <div className="line stack tight">
-      {meal.items.map((item, i) => (
-        <div className="item" key={i}>
-          <span>{item.food}</span>
-          <small>{item.portion}</small>
-          <NumberLabel value={item.kcal} />
-        </div>
-      ))}
-      {meal.notes && (
-        <p className="note">
-          <Icon name="note" />
-          {meal.notes}
-        </p>
+    <>
+      <div className="foods">
+        {meal.items.map((item, i) => (
+          <div key={i}>
+            <span>{item.food}</span>
+            <span className="muted">{item.portion}</span>
+            <span>
+              <span className="sr">Estimated </span>
+              {precise ? item.kcal : kcal(item.kcal)} kcal
+            </span>
+          </div>
+        ))}
+      </div>
+      {meal.notes && <p className="note muted">{meal.notes}</p>}
+    </>
+  );
+}
+
+export function Review({ meal, zone }: { meal: Meal; zone: string }) {
+  return (
+    <div className="stack tight">
+      <h3>{meal.label}</h3>
+      <p className="small">{stamp(meal.occurred_at, zone, true)}</p>
+      <Items meal={meal} precise />
+      <div className="between review-total">
+        <b>Estimate</b>
+        <Estimate value={total(meal)} />
+      </div>
+    </div>
+  );
+}
+
+const zones = ["UTC", ...Intl.supportedValuesOf("timeZone")];
+export function ZoneField({
+  value,
+  change,
+  error,
+}: {
+  value: string;
+  change: (zone: string) => void;
+  error?: string;
+}) {
+  return (
+    <div className="stack tight">
+      <label htmlFor="zone">Time zone</label>
+      <input
+        id="zone"
+        list="zones"
+        required
+        value={value}
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={!!error}
+        aria-describedby={error ? "zone-error" : "zone-hint"}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => change(e.target.value)}
+      />
+      <datalist id="zones">
+        {zones.map((z) => (
+          <option key={z} value={z} />
+        ))}
+      </datalist>
+      <p className="small" id="zone-hint">
+        Search by city, or choose UTC.
+      </p>
+      {error && (
+        <Notice kind="bad">
+          <span id="zone-error">{error}</span>
+        </Notice>
       )}
     </div>
   );
 }
-export function description(meal: Meal) {
-  return meal.label + " — " + meal.items.map((i) => i.food).join(" & ");
-}
-export function Review({ meal, zone }: { meal: Meal; zone: string }) {
-  return (
-    <section className="stack tight">
-      <h3>{description(meal)}</h3>
-      <p className="sub">{timestamp(meal.occurred_at, zone)}</p>
-      <Items meal={meal} />
-      <div className="split line">
-        <b>Estimate</b>
-        <NumberLabel value={total(meal)} />
-      </div>
-    </section>
-  );
-}
-export function ZoneField({ value, change }: { value: string; change: (zone: string) => void }) {
-  return (
-    <label className="label">
-      Account time zone (IANA)
-      <input list="zones" required value={value} onChange={(e) => change(e.target.value)} />
-      <datalist id="zones">
-        {["UTC", ...Intl.supportedValuesOf("timeZone")].map((z) => (
-          <option key={z} value={z} />
-        ))}
-      </datalist>
-      <small>This sets meal dates on all your devices.</small>
-    </label>
-  );
-}
+
 export function validZone(zone: string) {
   try {
     new Intl.DateTimeFormat("en", { timeZone: zone });

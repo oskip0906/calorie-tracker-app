@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { mealSchema } from "../shared/validation.js";
-import { instants, local, timestamp, type Entry, type Meal } from "../shared/meal.js";
-import { description, focus, Modal, Notice, Review, type Client } from "./ui.js";
+import type { Entry, Meal } from "../shared/meal.js";
+import { blankFood, makeDraft, occurrences, prepare } from "./draft.js";
+import { focus, Modal, Notice, pretty, Review, stamp, type Client } from "./ui.js";
+import { Icon } from "./Icon.js";
 
 type Props = {
   db: Client;
@@ -11,47 +12,51 @@ type Props = {
   entry: Entry | null;
   remove: boolean;
   cancel: () => void;
-  finish: (message: string, entry?: Entry) => void;
+  finish: (message: string, entry?: Entry, inspectDay?: string) => void;
 };
-const blank = { food: "", portion: "", kcal: "" };
+
 export function Editor({ db, zone, date, online, entry, remove, cancel, finish }: Props) {
   const [base, setBase] = useState(entry);
-  const original = local(base?.occurred_at ?? new Date().toISOString(), zone);
-  const [day, setDay] = useState(entry ? original.date : date),
-    [time, setTime] = useState(original.time);
-  const [label, setLabel] = useState(entry?.label ?? ""),
-    [notes, setNotes] = useState(entry?.notes ?? "");
-  const [items, setItems] = useState(entry?.items.map((i) => ({ ...i, kcal: String(i.kcal) })) ?? [blank]);
+  const [original, setOriginal] = useState(() => makeDraft(entry, date, zone));
+  const [draft, setDraft] = useState(original);
   const [review, setReview] = useState<Meal>();
-  const [stale, setStale] = useState<Entry>();
-  const [dirty, setDirty] = useState(false),
-    [discard, setDiscard] = useState(false);
+  const [discard, setDiscard] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(""),
-    [field, setField] = useState("");
-  const [unknown, setUnknown] = useState(false);
-  const [choice, setChoice] = useState("");
-  const unchanged = base && original.date === day && original.time === time;
-  const options = unchanged ? [base!.occurred_at] : instants(day, time, zone);
-  const title = discard
-    ? "Discard changes?"
-    : stale
-      ? "Entry changed"
-      : remove
-        ? "Delete entry?"
-        : review
-          ? "Review meal"
-          : entry
-            ? "Edit meal"
-            : "Add meal";
+  const [error, setError] = useState("");
+  const [field, setField] = useState("");
+  const [recovery, setRecovery] = useState<"unconfirmed" | "conflict">();
+  const [latest, setLatest] = useState<Entry>();
+  const dirty = JSON.stringify(draft) !== JSON.stringify(original);
+  const options = occurrences(draft, base, zone);
+  const { day, time, choice, label, items, notes } = draft;
+
+  function title() {
+    if (discard) return "Discard changes?";
+    if (latest) return recovery === "conflict" ? "This meal changed" : "Check the current meal";
+    if (recovery === "conflict") return "This meal changed";
+    if (recovery) return remove ? "Deletion unconfirmed" : "Save unconfirmed";
+    if (remove) return "Delete meal?";
+    if (review) return base ? "Review changes" : "Review meal";
+    return base ? "Edit meal" : "Add meal";
+  }
+
+  function discardDraft() {
+    if (recovery || base !== entry) finish("Changes canceled.");
+    else cancel();
+  }
   function close() {
     if (busy) return;
-    if (discard) {
-      setDiscard(false);
-      return;
-    }
-    if (dirty && !unknown) setDiscard(true);
-    else cancel();
+    if (discard) return setDiscard(false);
+    if (dirty && recovery !== "unconfirmed") return setDiscard(true);
+    if (recovery) {
+      finish(
+        recovery === "conflict"
+          ? "Check the latest meal before making changes."
+          : "Change unconfirmed. Check the journal before trying again.",
+        undefined,
+        base ? date : day,
+      );
+    } else discardDraft();
   }
   const back = useRef(close);
   back.current = close;
@@ -61,10 +66,10 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
       history.pushState({ ...history.state, editing: true }, "");
       back.current();
     }
-    function unload(e: BeforeUnloadEvent) {
+    function unload(event: BeforeUnloadEvent) {
       if (dirty || busy) {
-        e.preventDefault();
-        e.returnValue = true;
+        event.preventDefault();
+        event.returnValue = true;
       }
     }
     window.addEventListener("popstate", handle);
@@ -74,300 +79,357 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
       window.removeEventListener("beforeunload", unload);
     };
   }, [dirty, busy]);
-  function invalid(id: string, text: string) {
-    setError(text);
-    setField(id);
-    focus(id);
+
+  function update(change: Partial<typeof draft>) {
+    setDraft({ ...draft, ...change });
+    setField("");
+    setError("");
   }
   function input(id: string) {
     return { id, "aria-invalid": id === field, "aria-describedby": id === field ? "correction" : undefined };
   }
-  function validate() {
-    if (!label.trim()) return invalid("label", "Enter a meal name.");
-    if (!day || day.length !== 10) return invalid("day", "Choose a date.");
-    if (!time || !options.length)
-      return invalid("time", "This local time does not exist. Choose a valid time.");
-    if (options.length > 1 && !options.includes(choice))
-      return invalid("offset", "This time occurs twice. Choose a UTC offset.");
-    for (const [i, item] of items.entries()) {
-      if (!item.kcal.trim()) return invalid("kcal" + i, "Enter the supplied estimate in kcal.");
-    }
-    const result = mealSchema.safeParse({
-      label,
-      notes,
-      occurred_at: options.length === 1 ? options[0] : choice,
-      items: items.map((i) => ({ ...i, kcal: Number(i.kcal) })),
-    });
-    if (!result.success) {
-      const path = result.error.issues[0]!.path;
-      const name = path[0] === "items" ? String(path[2]) + String(path[1]) : String(path[0]);
-      return invalid(
-        name,
-        name.startsWith("kcal")
-          ? "Enter 0 to 100000 kcal with up to three decimals."
-          : "Check this field. Use plain text without links, up to 200 characters or 2000 for notes.",
-      );
-    }
-    setReview(result.data);
-    setError("");
-    setField("");
+  function correction(id: string) {
+    return (
+      id === field && (
+        <span role="alert" className="correction" id="correction">
+          {error}
+        </span>
+      )
+    );
   }
+  function validate() {
+    const meal = prepare(draft, options);
+    if ("error" in meal) {
+      setField(meal.field);
+      setError(meal.error);
+      focus(meal.field);
+      return;
+    }
+    setReview(meal);
+  }
+
+  async function checkMeal() {
+    if (!base) return;
+    setBusy(true);
+    const current = await db.rpc("meal_get", { id: base.id });
+    if (!current.error) {
+      setLatest(current.data);
+      setError("");
+    } else if (current.status === 404) {
+      finish("This meal is no longer available.");
+    } else {
+      setError("Couldn’t load the current meal. Check your connection and try checking again.");
+    }
+    setBusy(false);
+  }
+
   async function save() {
-    if (!online || busy || unknown) return;
+    if (!online || busy || recovery) return;
     setBusy(true);
     setError("");
-    try {
-      const response = base
-        ? await db.rpc(
-            remove ? "meal_delete" : "meal_update",
-            remove
-              ? { id: base.id, revision: base.revision }
-              : { id: base.id, revision: base.revision, meal: review! },
-          )
-        : await db.rpc("meal_create", { meal: review! });
-      if (response.error) {
-        if (response.status === 409 && base) {
-          const current = await db.rpc("meal_get", { id: base.id });
-          if (!current.error) setStale(current.data);
-          else if (current.status === 404) finish("Entry unavailable.");
-          else setError("Entry unavailable. Refresh and review before trying again.");
-        } else if (base && response.status === 404) finish("Entry unavailable.");
-        else if (!response.status || response.status >= 500) throw Error();
-        else setError("Change rejected. Review the details and try again.");
-        return;
-      }
+    const result = base
+      ? remove
+        ? await db.rpc("meal_delete", { id: base.id, revision: base.revision })
+        : await db.rpc("meal_update", { id: base.id, revision: base.revision, meal: review! })
+      : await db.rpc("meal_create", { meal: review! });
+
+    if (!result.error) {
       finish(
-        remove ? "Entry deleted." : base ? "Changes saved." : "Meal saved.",
-        remove ? undefined : (response.data as Entry),
+        remove ? "Meal deleted." : base ? "Changes saved." : "Meal saved.",
+        "id" in result.data ? result.data : undefined,
       );
-    } catch {
-      setUnknown(true);
-      setError("We couldn’t confirm this change. Close and refresh the history before trying again.");
-    } finally {
-      setBusy(false);
-    }
+    } else if (base && result.status === 409) {
+      setRecovery("conflict");
+      await checkMeal();
+    } else if (base && result.status === 404) {
+      finish("This meal is no longer available.");
+    } else if (!result.status || result.status >= 500) {
+      // Browser writes have no durable receipt. Never put the submit button back on an ambiguous reply.
+      setRecovery("unconfirmed");
+      setError(
+        base
+          ? "We couldn’t confirm this change. Check the current meal before deciding what to do."
+          : "We couldn’t confirm this save. Check the journal before adding the meal again.",
+      );
+    } else if (result.status === 429) {
+      setError("Too many requests. Wait a moment before trying again.");
+    } else if (result.status === 413) {
+      setError("This meal is too large. Go back and shorten the details.");
+    } else setError("Change rejected. Review the details and try again.");
+    setBusy(false);
   }
-  function reload() {
-    const latest = stale!;
-    setBase(latest);
-    setStale(undefined);
+
+  function reload(entry: Entry) {
+    const next = makeDraft(entry, date, zone);
+    setBase(entry);
+    setOriginal(next);
+    setDraft(next);
+    setLatest(undefined);
+    setRecovery(undefined);
     setReview(undefined);
-    setLabel(latest.label);
-    setNotes(latest.notes ?? "");
-    setItems(latest.items.map((i) => ({ ...i, kcal: String(i.kcal) })));
-    const d = local(latest.occurred_at, zone);
-    setDay(d.date);
-    setTime(d.time);
-    setChoice("");
-    setDirty(false);
+    setError("");
   }
-  return (
-    <Modal title={title} wide={!discard && (!remove || !!stale)} cancel={close} busy={busy}>
-      {error && !discard && (
-        <Notice kind="bad">
-          <span id="correction">{error}</span>
-        </Notice>
-      )}
-      {!online && <Notice kind="warn">Offline. Reconnect before saving.</Notice>}
-      {discard ? (
+
+  function actions() {
+    if (discard)
+      return (
         <>
-          <p>Unsaved edits will be lost. The saved history won’t change.</p>
-          <button className="outline" onClick={() => setDiscard(false)}>
+          <button className="outline" data-first onClick={() => setDiscard(false)}>
             Keep editing
           </button>
-          <button className="danger" onClick={cancel}>
+          <button className="danger" onClick={discardDraft}>
             Discard changes
           </button>
         </>
-      ) : stale ? (
+      );
+    if (latest)
+      return (
         <>
-          <p>
-            Review the current entry before{" "}
-            {remove ? "confirming deletion again." : "reapplying your changes manually."}
-          </p>
-          <div className="cols editor">
-            <div className="card">
-              <h3>Current entry</h3>
-              <Review meal={stale} zone={zone} />
-            </div>
-            <div className="card">
-              <h3>{remove ? "Previously reviewed" : "Your changes"}</h3>
-              <Review meal={review ?? base!} zone={zone} />
-            </div>
-          </div>
-          <button className="primary" onClick={reload}>
-            Reload current entry
-          </button>
           <button className="outline" onClick={close}>
             Cancel
           </button>
+          <button className="primary" onClick={() => reload(latest)}>
+            Review current entry
+          </button>
         </>
-      ) : remove || review ? (
-        <div className="flow stack">
-          {remove && base ? (
-            <>
-              <h3>{description(base)}</h3>
-              <p>{timestamp(base.occurred_at, zone)}</p>
-              <p>This removes the entry from your history and updates daily and 7-day totals.</p>
-            </>
-          ) : (
-            <Review meal={review!} zone={zone} />
-          )}
+      );
+    if (recovery)
+      return (
+        <>
+          <button className="outline" disabled={busy} onClick={close}>
+            Close
+          </button>
+          <button className="primary" disabled={busy || !online} onClick={base ? checkMeal : close}>
+            {busy ? "Checking…" : base ? "Check meal" : "Check journal"}
+          </button>
+        </>
+      );
+    if (remove || review)
+      return (
+        <>
           <button
             className="outline"
+            data-first={remove || undefined}
             disabled={busy}
             onClick={
-              unknown
-                ? cancel
-                : remove
-                  ? close
-                  : () => {
-                      setError("");
-                      setReview(undefined);
-                    }
+              remove
+                ? close
+                : () => {
+                    setError("");
+                    setReview(undefined);
+                  }
             }
           >
-            {unknown ? "Close" : remove ? "Cancel" : "Back to editing"}
+            {remove ? "Cancel" : "Back to edit"}
           </button>
-          {!unknown && (
-            <button
-              className={remove ? "danger" : "primary"}
-              disabled={!online || busy}
-              onClick={() => void save()}
-            >
-              {busy ? "Working…" : remove ? "Delete entry" : entry ? "Save changes" : "Save meal"}
-            </button>
+          <button className={remove ? "danger" : "primary"} disabled={!online || busy} onClick={save}>
+            {busy
+              ? remove
+                ? "Deleting…"
+                : "Saving…"
+              : remove
+                ? "Delete meal"
+                : base
+                  ? "Save changes"
+                  : "Save meal"}
+          </button>
+        </>
+      );
+    return (
+      <>
+        <button type="button" className="outline" onClick={close}>
+          Cancel
+        </button>
+        <button type="submit" form="meal-form" className="primary">
+          {base ? "Review changes" : "Review meal"}
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <Modal
+      title={title()}
+      wide={!discard && (!remove || !!latest)}
+      cancel={close}
+      busy={busy}
+      actions={actions()}
+    >
+      {error && !field && !discard && <Notice kind="bad">{error}</Notice>}
+      {!online && <Notice kind="warn">Changes are paused. Reconnect and refresh before saving.</Notice>}
+      {discard ? (
+        <p>Your unsaved changes will be lost.</p>
+      ) : latest ? (
+        <>
+          <p>
+            {remove
+              ? "Review the latest entry before deleting."
+              : "Compare both versions. Review the current entry and reapply any changes you want to keep."}
+          </p>
+          <div className="compare">
+            <div>
+              <strong>Current entry</strong>
+              <Review meal={latest} zone={zone} />
+            </div>
+            <div>
+              <strong>{remove ? "Previously reviewed" : "Your changes"}</strong>
+              <Review meal={review ?? base!} zone={zone} />
+            </div>
+          </div>
+        </>
+      ) : remove && base ? (
+        <>
+          <div className="stack tight">
+            <h3>{base.label}</h3>
+            <p>{stamp(base.occurred_at, zone, true)}</p>
+          </div>
+          <p>
+            This removes the meal from your journal and updates daily and 7-day totals. You can’t undo this.
+          </p>
+        </>
+      ) : review ? (
+        <>
+          {base && day !== original.day && (
+            <Notice>
+              This meal moves from {pretty(original.day)} to {pretty(day)}. Both totals will update.
+            </Notice>
           )}
-        </div>
+          <Review meal={review} zone={zone} />
+        </>
       ) : (
         <form
-          className="cols editor"
+          id="meal-form"
+          className="stack"
           noValidate
-          onChange={() => {
-            setDirty(true);
-            setField("");
-            setError("");
-          }}
           onSubmit={(e) => {
             e.preventDefault();
             validate();
           }}
         >
-          <div className="card">
-            <label className="label">
-              Meal name
-              <input
-                {...input("label")}
-                required
-                maxLength={200}
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-              />
-            </label>
-            <label className="label">
-              Date
-              <input
-                {...input("day")}
-                type="date"
-                max="9999-12-31"
-                required
-                value={day}
-                onChange={(e) => {
-                  setDay(e.target.value);
-                  setChoice("");
-                }}
-              />
-            </label>
-            <label className="label">
-              Time
-              <input
-                {...input("time")}
-                type="time"
-                required
-                value={time}
-                onChange={(e) => {
-                  setTime(e.target.value);
-                  setChoice("");
-                }}
-              />
-            </label>
-            <small>{zone}</small>
+          <label>
+            Meal name
+            <input
+              {...input("label")}
+              required
+              value={label}
+              onChange={(e) => update({ label: e.target.value })}
+            />
+            {correction("label")}
+          </label>
+          <div className="stack tight">
+            <div className="fields">
+              <label>
+                Date
+                <input
+                  {...input("day")}
+                  type="date"
+                  max="9999-12-31"
+                  required
+                  value={day}
+                  onChange={(e) => update({ day: e.target.value, choice: "" })}
+                />
+                {correction("day")}
+              </label>
+              <label>
+                Time
+                <input
+                  {...input("time")}
+                  type="time"
+                  required
+                  value={time}
+                  onChange={(e) => update({ time: e.target.value, choice: "" })}
+                />
+                {correction("time")}
+              </label>
+            </div>
+            <p className="small">{zone}</p>
             {options.length > 1 && (
-              <label className="label">
-                This time occurs twice
-                <select {...input("offset")} value={choice} onChange={(e) => setChoice(e.target.value)}>
+              <label>
+                This time occurs twice. Choose one.
+                <select
+                  {...input("offset")}
+                  required
+                  value={choice}
+                  onChange={(e) => update({ choice: e.target.value })}
+                >
                   <option value="">Choose an offset</option>
-                  {options.map((o) => (
+                  {options.map((o, i) => (
                     <option key={o} value={o}>
-                      UTC{o.slice(-6)}
+                      {i ? "Second" : "First"} · UTC{o.slice(-6)}
                     </option>
                   ))}
                 </select>
+                {correction("offset")}
               </label>
             )}
-            <label className="label">
-              Notes (optional)
-              <textarea
-                {...input("notes")}
-                maxLength={2000}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-              />
-            </label>
           </div>
-          <div className="stack">
+          <fieldset>
+            <legend>Foods</legend>
+            <p className="small">Enter each estimate in kcal. Changing a portion keeps its kcal unchanged.</p>
             {items.map((item, i) => (
-              <fieldset className="card" key={i}>
-                <div className="cap light">Item {i + 1}</div>
+              <div className="ingredient" key={i}>
                 {(["food", "portion", "kcal"] as const).map((key) => (
-                  <label className="label" key={key}>
-                    {{ food: "Food", portion: "Portion", kcal: "Supplied estimate (kcal)" }[key]}
+                  <label key={key}>
+                    {{ food: `Food ${i + 1}`, portion: "Portion", kcal: "Est. kcal" }[key]}
                     <input
                       {...input(key + i)}
+                      aria-label={
+                        key === "food"
+                          ? undefined
+                          : `${key === "portion" ? "Portion" : "Est. kcal"} for food ${i + 1}`
+                      }
                       required
-                      type={key === "kcal" ? "number" : "text"}
-                      step="any"
-                      maxLength={200}
+                      inputMode={key === "kcal" ? "decimal" : undefined}
                       value={item[key]}
                       onChange={(e) =>
-                        setItems(items.map((v, j) => (j === i ? { ...v, [key]: e.target.value } : v)))
+                        update({
+                          items: items.map((v, j) => (j === i ? { ...v, [key]: e.target.value } : v)),
+                        })
                       }
                     />
+                    {correction(key + i)}
                   </label>
                 ))}
-                {items.length > 1 && (
-                  <button
-                    type="button"
-                    className="dangerLink"
-                    onClick={() => {
-                      setDirty(true);
-                      setItems(items.filter((_, j) => j !== i));
-                    }}
-                  >
-                    Remove item {i + 1}
-                  </button>
-                )}
-              </fieldset>
+                <button
+                  type="button"
+                  className="icon danger-ink"
+                  aria-label={`Remove food ${i + 1}`}
+                  disabled={items.length === 1}
+                  onClick={() => {
+                    update({ items: items.filter((_, j) => j !== i) });
+                    focus("food" + Math.min(i, items.length - 2));
+                  }}
+                >
+                  <Icon name="delete" />
+                </button>
+              </div>
             ))}
-            {items.length < 50 && (
+            <div>
               <button
                 type="button"
-                className="outline"
+                className="soft"
+                disabled={items.length >= 50}
                 onClick={() => {
-                  setDirty(true);
-                  setItems([...items, blank]);
+                  update({ items: [...items, blankFood] });
                   focus("food" + items.length);
                 }}
               >
-                Add item
+                <Icon name="add" />
+                Add food
               </button>
-            )}
-            <small>Changing a portion never changes its estimate automatically.</small>
-            <button className="primary">{entry ? "Review changes" : "Review meal"}</button>
-            <button type="button" className="outline" onClick={close}>
-              Cancel
-            </button>
-          </div>
+            </div>
+          </fieldset>
+          <label>
+            Notes (optional)
+            <textarea
+              {...input("notes")}
+              rows={2}
+              value={notes}
+              onChange={(e) => update({ notes: e.target.value })}
+            />
+            {correction("notes")}
+          </label>
+          <p className="small">Use plain text. Leave out links and images.</p>
         </form>
       )}
     </Modal>
