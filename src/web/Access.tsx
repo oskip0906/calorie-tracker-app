@@ -1,15 +1,28 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { Icon } from "./Icon.js";
+import supper from "./supper.svg?no-inline";
 import { focus, Heading, Notice, validZone, ZoneField, type Client } from "./ui.js";
 
-// Only a pairing code can cross the redirect, never an arbitrary return URL.
-const pairing = /^#connections\/[0-9A-F]{12}$/;
+export type Access =
+  | "loading"
+  | "login"
+  | "expired"
+  | "failed"
+  | { db: Client; zone: string | null; denied?: boolean };
+
+// The adapter's original pairing URL is a public contract. Carry only a
+// well-formed request across the provider redirect, never a return URL.
+export const pairing = /^#connections\/([0-9A-F]{12})$/;
 const pending = "connection-request";
-try {
-  const hash = sessionStorage.getItem(pending);
-  sessionStorage.removeItem(pending);
-  if (!location.hash && hash && pairing.test(hash)) history.replaceState(null, "", hash);
-} catch {
-  // The request can also be entered in Connections after sign-in.
+
+export function restorePairing() {
+  try {
+    const hash = sessionStorage.getItem(pending);
+    sessionStorage.removeItem(pending);
+    if (!location.hash && hash && pairing.test(hash)) history.replaceState(null, "", hash);
+  } catch {
+    // The code can also be entered in Agents after sign-in.
+  }
 }
 
 function signIn() {
@@ -21,33 +34,33 @@ function signIn() {
   location.assign("/api/login");
 }
 
-export function Start({
-  db,
-  lost,
-  online,
-  refresh,
-}: {
-  db: Client | null;
-  lost: boolean;
-  online: boolean;
-  refresh: () => void;
-}) {
+export function providerName() {
+  return (
+    import.meta.env.VITE_PROVIDER_NAME?.trim() ||
+    (location.hostname === "127.0.0.1" ? "local sign-in" : "OpenID Connect")
+  );
+}
+
+export function Start({ access, online, refresh }: { access: Access; online: boolean; refresh: () => void }) {
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => focus("heading"), [db]);
+  const [zoneError, setZoneError] = useState("");
+  const failed = new URLSearchParams(location.search).get("signin") === "failed";
+  const locked = busy || !online;
 
   async function start(leave: boolean) {
-    if (!db || busy || !online) return;
+    if (typeof access === "string" || locked) return;
     if (!leave && !validZone(zone)) {
-      setError("Choose a valid time zone from the list.");
+      setZoneError("Choose a valid time zone from the list.");
+      focus("zone");
       return;
     }
     setBusy(true);
     setError("");
     try {
-      if (leave) return await db.logout();
-      const result = await db.rpc("profile_set", { timezone: zone });
+      if (leave) return await access.db.logout();
+      const result = await access.db.rpc("profile_set", { timezone: zone });
       if (result.error) throw Error();
       refresh();
     } catch {
@@ -57,33 +70,78 @@ export function Start({
     }
   }
   return (
-    <div className="flow">
-      <Heading>{db ? "Set up your history" : "Your meal history"}</Heading>
-      <section className="card">
-        {db ? (
+    <section className="access">
+      <img src={supper} alt="" />
+      <div className="stack">
+        {access === "loading" ? (
           <>
-            <ZoneField value={zone} change={setZone} />
-            {error && <Notice kind="bad">{error}</Notice>}
-            <button className="primary" disabled={busy || !online} onClick={() => void start(false)}>
-              Confirm time zone
+            <Heading>Checking access…</Heading>
+            <p role="status">Looking for your journal.</p>
+          </>
+        ) : access === "failed" ? (
+          <>
+            <Heading>Journal unavailable</Heading>
+            <Notice kind="bad">We couldn’t check your access. Check your connection and try again.</Notice>
+            <button className="primary" disabled={!online} onClick={refresh}>
+              Retry
             </button>
-            <button disabled={busy || !online} onClick={() => void start(true)}>
-              Sign out
+          </>
+        ) : typeof access === "string" ? (
+          <>
+            <Heading>
+              {access === "expired" ? "Session expired" : failed ? "Sign-in failed" : "Your meal journal"}
+            </Heading>
+            {failed ? (
+              <Notice kind="bad">Sign-in was canceled or unavailable. Try again when you’re ready.</Notice>
+            ) : (
+              <p className="muted">
+                {access === "expired"
+                  ? "Sign in again to open your journal."
+                  : "Sign in to record meals and see your history across devices."}
+              </p>
+            )}
+            <button className="primary" disabled={!online} onClick={signIn}>
+              Continue with {providerName()} <Icon name="arrow" />
             </button>
+            <p className="small">Use the same account each time to open the same journal.</p>
           </>
         ) : (
           <>
-            {lost && <Notice kind="warn">Session ended. Sign in again to open your history.</Notice>}
-            {new URLSearchParams(location.search).get("signin") === "failed" && (
-              <Notice kind="bad">Sign-in failed. Please try again.</Notice>
+            {access.denied ? (
+              <>
+                <Heading>Access denied</Heading>
+                <p>You don’t have access to this request.</p>
+                <button className="primary" disabled={locked} onClick={refresh}>
+                  Return to journal
+                </button>
+              </>
+            ) : (
+              <>
+                <Heading>Set your time zone</Heading>
+                <p>
+                  Meals are grouped by day in this time zone on all your devices. You can change it in
+                  Settings.
+                </p>
+                <ZoneField
+                  value={zone}
+                  change={(v) => {
+                    setZone(v);
+                    setZoneError("");
+                  }}
+                  error={zoneError}
+                />
+                <button className="primary" disabled={locked} onClick={() => void start(false)}>
+                  Confirm time zone
+                </button>
+              </>
             )}
-            <p>Open your private history across devices.</p>
-            <button className="primary" disabled={!online} onClick={signIn}>
-              Sign in
+            {error && <Notice kind="bad">{error}</Notice>}
+            <button disabled={locked} onClick={() => void start(true)}>
+              Sign out
             </button>
           </>
         )}
-      </section>
-    </div>
+      </div>
+    </section>
   );
 }

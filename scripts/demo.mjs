@@ -15,9 +15,9 @@ export async function startDemo({ port = 0, alterClaims, gateway = createGateway
   const servers = [];
   async function bind(port = 0) {
     const server = createServer();
-    servers.push(server);
     server.listen(port, "127.0.0.1");
     await once(server, "listening");
+    servers.push(server);
     return { server, origin: "http://127.0.0.1:" + server.address().port };
   }
   const close = () => Promise.all(servers.map((s) => s[Symbol.asyncDispose]()));
@@ -54,7 +54,7 @@ export async function startDemo({ port = 0, alterClaims, gateway = createGateway
     site.server.on("request", createApp(config, web));
     return { origin: site.origin, config, close };
   } catch (error) {
-    await close();
+    await Promise.allSettled(servers.map((s) => s[Symbol.asyncDispose]()));
     throw error;
   }
 }

@@ -1,6 +1,6 @@
 # Calorie Tracker
 
-Keep a private meal history and see estimated kcal for a day or a week. Enter foods, portions and estimates yourself or connect an MCP client. The tracker adds the supplied values. It never estimates a portion from a photo. A tilde marks an estimate. Totals use the stored decimals and round once for display. A day without entries stays blank.
+Keep a private meal journal with daily and seven-day estimates. Enter foods, portions and estimated kcal yourself or connect an agent. The tracker adds the values you supply. Photos stay with your agent.
 
 ## Try it locally
 
@@ -11,26 +11,46 @@ npm ci
 npm start
 ```
 
-Open [Calorie Tracker](http://127.0.0.1:3000), choose **Sign in**, and select Alice or Bob. Confirm your time zone. Each test account has a separate history. Sign out in **Connections** to switch accounts.
+Open [Calorie Tracker](http://127.0.0.1:3000), choose **Continue with local sign-in**, then select Alice or Bob. Confirm your time zone. Each account starts with its own empty journal. To switch accounts, open **Settings** and choose **Sign out**.
 
-**Use made-up data only.** The local app starts its own sign-in provider and gateway on loopback. Anyone on the machine can select either account. Data and grants live in memory and disappear when you stop the app with Ctrl+C. Local startup needs no credentials and ignores hosted settings. It leaves existing databases and volumes alone.
+**Use made-up data only.** Anyone on this computer can choose either demo account. The demo runs a local sign-in provider and gateway on loopback. It needs no credentials or database. Ctrl+C stops the demo and clears its in-memory accounts, meals and grants. The MCP adapter’s token file stays on disk. That token no longer works after the demo stops.
+
+If port 3000 is in use (`EADDRINUSE`), choose another port. In PowerShell, run the following commands.
+
+```powershell
+$env:PORT = "3123"
+npm start
+```
+
+On macOS or Linux, run `PORT=3123 npm start`. Open [the app on port 3123](http://127.0.0.1:3123) and set `CALORIE_TRACKER_URL=http://127.0.0.1:3123` in your MCP client’s environment. Use the same address in both places.
 
 ## Record a meal
 
-Choose **Today → Add meal**. Enter a name, date, time, foods, portions and a kcal estimate for each item. Review before saving. Expand an entry to edit or delete it. Changing a portion leaves its estimate unchanged. Refresh after another browser or agent saves a meal. Changes are never queued offline. If a save is uncertain, refresh and check history before trying again.
+1. In **Journal**, use the arrows or select a date. Choose **Add meal**.
+2. Enter a meal name, local date and time. Add each food with its portion and estimated kcal. Changing a portion keeps its estimate unchanged.
+3. Choose **Review meal**. Check every item, the notes and the time. Use **Back to edit** to make corrections or **Save meal** to record it. Canceling a draft saves nothing.
+4. Expand a meal to **Edit** or **Delete** it. Review your changes before saving. A date change updates both days. Deletion requires confirmation and can’t be undone.
 
-**History** shows seven local dates ending on the selected day. Open a day from the chart or table. Meals appear newest first. Totals include all pages. Changing the time zone regroups the same recorded instants. Choose an offset for a repeated local time. Skipped times cannot be saved.
+A meal has 1–50 foods. Meal names, foods and portions allow 1–200 characters each after trimming. Notes allow up to 2,000. Each food needs 0–100,000 kcal with at most three decimal places. Use plain text. The app rejects `<img>` tags and common link patterns such as `://`, `www.`, `data:` and `blob:`. A bare domain can still pass as text.
 
-Use plain text without links or photos. A meal has 1–50 items. Names and portions allow 1–200 characters. Notes allow up to 2,000. Supply 0–100,000 kcal per item with up to three decimal places. These are storage limits.
+## Read your journal
+
+**Journal** shows the newest meal first. The ≈ symbol marks an estimate. Each total uses the stored decimals and rounds once for display, so rounded items may not add up to the displayed total. **History** shows seven local dates ending on your selected day. Use the arrows to move one week or open a date in the table. **No entries** means nothing was recorded. A recorded zero appears as 0. Totals include meals beyond **Load more**.
+
+Use **Refresh** after another device or agent saves a meal. Offline changes are never queued. If a save is unconfirmed, check the journal or the current meal before trying again. If the app confirms a save but the refresh fails, retry the refresh. If someone else changed the meal, compare both versions and review the current entry before editing or deleting it.
+
+**Settings** controls the time zone for all devices. Switching zones regroups the same saved instants. During a clock change, choose an offset for a repeated time or another time for a skipped hour. For appearance, choose **System**, **Light** or **Dark**. The header button switches between light and dark. This preference stays in your browser.
 
 ## Connect an MCP client
 
-Keep the app running. After the build, configure your client to run `node dist/mcp/main.js` in this directory, or pass the absolute path to the script. For npm use `npm run --silent mcp` so stdout carries only protocol messages.
+Keep the app running. After the build, configure the client to run `node dist/mcp/main.js` in this directory, or pass the absolute path to the script. For npm use `npm run --silent mcp` so stdout carries only protocol messages.
 
-The adapter uses `http://127.0.0.1:3000` by default. Set `CALORIE_TRACKER_URL` to the app’s HTTPS origin for a hosted app. The adapter needs only the app address and its own grant. Each grant is tied to that origin and stored in a user-only file at `~/.calorie-tracker/agent.json`. Set `CALORIE_TRACKER_AGENT_FILE` to a separate path for each independent client. Reconnecting replaces the file. Revoke old grants in **Connections**.
+If your client mentions **Connections**, open **Agents**. To refresh **Today**, open **Journal** and select today’s date.
 
-1. Call `connect` with a `client_name`. Follow the link or enter the code in **Connections** within five minutes. Check the entire code. The client supplies its own unverified name.
-2. Approve access to read history, create confirmed meals and check receipts for 24 hours. Use `connection_status` to check approval and the account time zone.
+The adapter defaults to `http://127.0.0.1:3000`. For a hosted app set `CALORIE_TRACKER_URL` to its HTTPS origin. The adapter stores its token and app address in a user-only file at `~/.calorie-tracker/agent.json`. Keep it private. Set `CALORIE_TRACKER_AGENT_FILE` to a separate path for each independent client. Reconnecting replaces the file. Revoking a grant or stopping the demo leaves the file on disk.
+
+1. Call `connect` with a `client_name`. Open the pairing link or paste the 12-character code in **Agents** and choose **Review request** within five minutes. Check the entire code. The agent supplies its own unverified name. Closing the review leaves the request pending. **Cancel request** consumes the code.
+2. Choose **Allow for 24 hours** to let the agent read history, create meals you confirm in the agent and check save status. Use `connection_status` to check approval and the account time zone. The agent can’t change your profile, edit meals or delete them.
 3. Call `preview_meal` with the complete record. Include an explicit UTC offset as in this example.
 
 ```json
@@ -46,13 +66,13 @@ The adapter uses `http://127.0.0.1:3000` by default. Set `CALORIE_TRACKER_URL` t
 5. If a response is lost, call `operation_status` with the draft ID as `operation_id` before retrying. An identical retry returns the original receipt, even after deletion.
 6. Use `get_day` or `get_history` with a local `date` in YYYY-MM-DD format. Pass `next_cursor` as `cursor` for more meals. Restart paging if the version changes.
 
-With form elicitation the person must accept the confirmation form. Set the client timeout longer than five minutes. A timeout or client cancellation while waiting saves nothing. Try the same draft again to confirm. Once a save starts, cancellation cannot stop it. Without elicitation the client is responsible for getting explicit human confirmation.
+With form elicitation the person must accept the confirmation form. Declining or closing the form discards the draft. Set the client timeout longer than five minutes. If the request times out or the client cancels while waiting for confirmation, nothing is saved and you can try the same draft again. Once a save starts, cancellation cannot stop it. Without elicitation the client is responsible for getting explicit human confirmation.
 
-Keep photos with the external client. Editing and deletion are browser actions. Revoking access leaves saved meals in place. Work already in progress may finish.
+In **Agents**, use **Revoke access** to disconnect one agent. Wait for confirmation. Work in progress may finish, and other grants and saved meals stay in place. If the result is uncertain, choose **Check agent access**. Signing out leaves existing grants active.
 
 ## Hosted configuration
 
-The Express entry is `src/index.ts`. The build command is `npm run build`. Vite writes only browser assets to `public/`. Vercel serves these files and runs the app API. The local demo is separate.
+The Express entry is `src/index.ts`. The build command is `npm run build`. Vite writes only browser assets to `public/`. The local demo is separate. To label the sign-in button, optionally set `VITE_PROVIDER_NAME` before building. This is a public display name. It does not configure authentication.
 
 Use the server environment variables in [the example](.env.example). Never put them in the browser build or the MCP client.
 
@@ -63,4 +83,6 @@ Use the server environment variables in [the example](.env.example). Never put t
 
 ## Run checks
 
-`npm test` checks types, builds the application and runs the release suite. It uses synthetic accounts, a local signing key, a loopback gateway and the MCP SDK over stdio. It does not connect to a hosted provider or database. Database locking, deployed routing and live provider settings need separate verification.
+`npm test` checks types, builds the application and tests journal rendering, meal drafts, history, access and the API. It uses synthetic accounts, a local signing key, a loopback gateway and the MCP SDK over stdio. It does not connect to a hosted provider or database. Database locking, deployed routing and live provider settings need separate verification.
+
+With Chrome installed, run `npm run test:browser` to check double taps, keyboard focus, conflicting edits and deletes, agent permissions and theme startup. If `google-chrome` is unavailable on your path, set `CHROME_PATH` to the browser executable. The checks use a temporary profile and the local demo.

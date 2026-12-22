@@ -3,6 +3,40 @@ import assert from "node:assert/strict";
 import { createClient, getSession } from "../../dist/web/api.js";
 import { fixture } from "../helpers.mjs";
 
+test("session expiry, access denial and explicit sign-out have distinct exits", async (t) => {
+  const session = { csrf: "test", expires_at: new Date(Date.now() + 60000).toISOString() };
+  const exits = [];
+  const db = createClient(
+    session,
+    () => true,
+    (reason) => exits.push(reason),
+  );
+  const replies = [
+    Response.json({ error: "forbidden" }, { status: 403 }),
+    Response.json({ error: "csrf" }, { status: 403 }),
+    Response.json({ error: "unauthorized" }, { status: 401 }),
+    Response.json({ ok: true }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => replies.shift());
+  for (let i = 0; i < 3; i++) await db.rpc("profile_get", {});
+  await db.logout();
+  assert.deepEqual(exits, ["denied", "expired", "expired", "logout"]);
+});
+
+test("a late private response is discarded after the session ends", async (t) => {
+  let active = true;
+  const db = createClient(
+    { csrf: "test", expires_at: new Date(Date.now() + 60000).toISOString() },
+    () => active,
+    () => {},
+  );
+  t.mock.method(globalThis, "fetch", async () => {
+    active = false;
+    return Response.json({ timezone: "America/Toronto" });
+  });
+  assert.equal((await db.rpc("profile_get", {})).data, null);
+});
+
 test("browser transport sends same-origin JSON and ends a stale session before a cross-account write", async (t) => {
   const { signIn, origin } = await fixture(t);
   const a = await signIn();

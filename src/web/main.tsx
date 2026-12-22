@@ -1,29 +1,32 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createClient, getSession, type Client, type Session } from "./api.js";
+import { createClient, getSession, type Session } from "./api.js";
 import { Icon } from "./Icon.js";
-import { Heading, Notice } from "./ui.js";
-import { Start } from "./Access.js";
+import { Notice } from "./ui.js";
+import { Start, restorePairing, type Access } from "./Access.js";
 import { Journal } from "./Journal.js";
+import { useAppearance } from "./appearance.js";
+import tomato from "./favicon.svg?no-inline";
 import "../styles/base.css";
 
-type Access = "loading" | "start" | "failed" | { db: Client; zone: string | null };
+restorePairing();
 
 function App() {
   const [access, setAccess] = useState<Access>("loading");
-  const [lost, setLost] = useState(false);
+  const [navigation, setNavigation] = useState<HTMLDivElement | null>(null);
+  const { theme, setTheme, dark } = useAppearance();
+  const switchTheme = dark ? "Switch to light theme" : "Switch to dark theme";
   const [online, setOnline] = useState(navigator.onLine);
   const generation = useRef(0);
   const active = useRef<Session | null>(null);
   const expiry = useRef<number | undefined>(undefined);
 
-  const invalidate = useCallback(() => {
+  const invalidate = useCallback((expired = true) => {
     generation.current++;
     active.current = null;
     clearTimeout(expiry.current);
     history.replaceState(null, "", "/");
-    setAccess("start");
-    setLost(true);
+    setAccess(expired ? "expired" : "login");
   }, []);
 
   const check = useCallback(async () => {
@@ -35,19 +38,26 @@ function App() {
       const session = await getSession();
       if (version !== generation.current) return;
       if (!session) {
-        setAccess("start");
+        setAccess("login");
         return;
       }
       const remaining = Date.parse(session.expires_at) - Date.now();
       if (remaining <= 0) return invalidate();
       active.current = session;
       expiry.current = window.setTimeout(invalidate, remaining);
-      const db = createClient(session, () => version === generation.current, invalidate);
+      const db = createClient(
+        session,
+        () => version === generation.current,
+        (reason) => {
+          if (reason !== "denied") return invalidate(reason === "expired");
+          history.replaceState(null, "", "/");
+          setAccess({ db, zone: null, denied: true });
+        },
+      );
       const profile = await db.rpc("profile_get", {});
-      if (version !== generation.current) return;
+      if (version !== generation.current || profile.status === 403) return;
       if (profile.error) throw Error();
       setAccess({ db, zone: profile.data.timezone });
-      setLost(false);
     } catch {
       if (version === generation.current) {
         active.current = null;
@@ -59,7 +69,7 @@ function App() {
   useEffect(() => {
     void check();
     const storage = (event: StorageEvent) => {
-      if (event.key === "calorie-logout") invalidate();
+      if (event.key === "calorie-logout" && event.newValue && active.current) invalidate(false);
     };
     const network = () => setOnline(navigator.onLine);
     // Keep in-progress edits on a tab switch. A new login in another tab
@@ -101,7 +111,7 @@ function App() {
     <>
       <a
         href="#app"
-        className="jump"
+        className="skip"
         onClick={(e) => {
           e.preventDefault();
           document.getElementById("app")?.focus();
@@ -109,38 +119,43 @@ function App() {
       >
         Skip to content
       </a>
-      <header className="bar">
-        <div className="wrap split">
+      <header>
+        <div className="wrap">
           <span className="brand">
-            <span className="mark">
-              <Icon name="book" />
-            </span>
+            <img src={tomato} width="37" height="37" alt="" />
             Calorie Tracker
           </span>
-          <div id="navigation" />
+          <div id="navigation" ref={setNavigation} />
+          <button
+            className="icon"
+            aria-label={switchTheme}
+            title={switchTheme}
+            onClick={() => setTheme(dark ? "light" : "dark")}
+          >
+            <Icon name={dark ? "noon" : "night"} />
+          </button>
         </div>
       </header>
       <main className="wrap" id="app" tabIndex={-1}>
-        {!online && <Notice kind="warn">Offline. Changes are disabled until you reconnect.</Notice>}
-        {access === "loading" ? (
-          <Heading>Checking access…</Heading>
-        ) : access === "failed" ? (
-          <div className="flow">
-            <Heading>History unavailable</Heading>
-            <button className="outline" onClick={() => void check()}>
-              Retry
-            </button>
-          </div>
-        ) : access === "start" || !access.zone ? (
-          <Start
-            key={access === "start" ? "login" : "setup"}
-            db={access === "start" ? null : access.db}
-            lost={lost}
+        {typeof access === "object" && access.zone && navigation ? (
+          <Journal
+            db={access.db}
+            initialZone={access.zone}
             online={online}
-            refresh={check}
+            navigation={navigation}
+            theme={theme}
+            setTheme={setTheme}
           />
         ) : (
-          <Journal db={access.db} initialZone={access.zone} online={online} />
+          <>
+            {!online && <Notice kind="warn">You’re offline. Reconnect to continue.</Notice>}
+            <Start
+              key={typeof access === "string" ? access : access.denied ? "denied" : "zone"}
+              access={access}
+              online={online}
+              refresh={check}
+            />
+          </>
         )}
       </main>
     </>

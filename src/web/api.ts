@@ -20,12 +20,16 @@ export async function getSession(): Promise<Session | null> {
   return info;
 }
 
-export function createClient(session: Session, active: () => boolean, end: () => void) {
+export function createClient(
+  session: Session,
+  active: () => boolean,
+  end: (reason: "expired" | "logout" | "denied") => void,
+) {
   const deadline = Date.parse(session.expires_at);
   function valid() {
     if (!active()) return false;
     if (Date.now() < deadline) return true;
-    end();
+    end("expired");
     return false;
   }
 
@@ -44,8 +48,10 @@ export function createClient(session: Session, active: () => boolean, end: () =>
         body: JSON.stringify(input),
         signal: AbortSignal.timeout(12000),
       });
-      const stale = response.status === 403 && (await response.json()).error === "csrf";
-      if ((response.status === 401 || stale) && active()) end();
+      if (response.status === 401 || response.status === 403) {
+        const denied = response.status === 403 && (await response.json()).error !== "csrf";
+        if (active()) end(denied ? "denied" : "expired");
+      }
       if (!response.ok) return { error: true, status: response.status, data: null };
       const data = await response.json();
       if (!data || response.status !== 200 || !valid()) throw Error();
@@ -62,9 +68,10 @@ export function createClient(session: Session, active: () => boolean, end: () =>
     async logout() {
       const result = await post<{ ok: true }>("/api/logout", {});
       if (!result.data?.ok) throw Error();
-      end();
+      end("logout");
       try {
-        localStorage.setItem("calorie-logout", String(Date.now()));
+        window.localStorage.setItem("calorie-logout", String(Date.now()));
+        window.localStorage.removeItem("calorie-logout");
       } catch {
         // Tabs with storage disabled recheck the session when they become visible.
       }

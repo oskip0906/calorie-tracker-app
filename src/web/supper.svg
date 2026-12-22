@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 248" fill="none">
+  <defs>
+    <g id="leaf">
+      <path d="M0 1C15-36 56-21 89 1 59 13 21 33 0 1" fill="#a9ce6c"/>
+      <path d="M0 1Q32-6 89 1C57 15 24 31 0 1" fill="#70a857"/>
+      <path d="M-8 4Q31-8 79 0M24-2 41-13M35-2l18 10" stroke="#225942" stroke-width="2" stroke-linecap="round"/>
+    </g>
+    <g id="seeds">
+      <path d="M0-12C-11-17-26-34-18-41c8-6 32-8 38-1 4 9-6 24-20 30Z" fill="#b63022"/>
+      <g fill="#ffca6c">
+        <ellipse rx="2.3" ry="4" cx="0" cy="-38"/>
+        <ellipse rx="2.2" ry="3.9" cx="-9" cy="-34" transform="rotate(-32 -9 -34)"/>
+        <ellipse rx="2.2" ry="3.8" cx="10" cy="-37" transform="rotate(26 10 -37)"/>
+        <ellipse rx="2" ry="3" cx="4" cy="-26" transform="rotate(15 4 -26)"/>
+      </g>
+    </g>
+    <path id="glint" d="M0-11 2-2 10 0 2 2 0 11-2 2-10 0-2-2Z" fill="#ffdc87"/>
+  </defs>
+  <ellipse cx="209" cy="182" rx="172" ry="50" transform="rotate(-8 209 182)" fill="#082e25"/>
+  <g transform="rotate(-9 222 139)">
+    <path d="M48 135c2 71 113 103 205 94 67-7 142-34 142-93Z" fill="#d8ab75"/>
+    <ellipse cx="221" cy="135" rx="175" ry="87" fill="#f7e8c4"/>
+    <ellipse cx="221" cy="134" rx="164" ry="79" stroke="#347868" stroke-width="3"/>
+    <ellipse cx="221" cy="134" rx="157" ry="74" stroke="#347868" stroke-width="2" stroke-linecap="round" stroke-dasharray="1 7"/>
+    <ellipse cx="221" cy="134" rx="131" ry="61" fill="#ebce96"/>
+    <path d="M98 155c-12-23 38-72 136-72 62 0 112 24 118 49C357 45 72 54 98 155Z" fill="#d09959"/>
+    <ellipse cx="219" cy="150" rx="104" ry="35" fill="#ce8d4b"/>
+  </g>
+  <use href="#leaf" transform="translate(269 103) rotate(-54) scale(1.25 1.12)"/>
+  <use href="#leaf" transform="translate(283 100) rotate(-18) scale(1.22 1.26)"/>
+  <path d="M143 168C84 148 97 66 157 66c18-20 59-20 81 3 25 27 5 104-46 106-17 3-36 2-49-7Z" fill="#d23d26"/>
+  <path d="M122 152C84 114 120 53 161 69c12-18 60-23 72-2 15 30-16 90-56 94-23 3-43 1-55-9Z" fill="#f35b35"/>
+  <path d="M121 108q6-21 28-26m-28 36 1 3" stroke="#ffb176" stroke-width="6" stroke-linecap="round"/>
+  <path d="M174 78q-17 23-8 57m25-60q27 1 30 19" stroke="#da4224" stroke-width="3" stroke-linecap="round"/>
+  <path d="M174 63q-13-21-49-17l31 21q-26-3-34 9l42-2-7 23 21-21q17 13 41 8l-29-17q20-3 30-20l-35 12Z" fill="#225c3a"/>
+  <path d="M175 68q9-27-18-48" stroke="#86b259" stroke-width="8" stroke-linecap="round"/>
+  <path d="M128 46q31-3 47 20m42-18-38 20" stroke="#89b951" stroke-width="3"/>
+  <g transform="translate(264 121) rotate(18)">
+    <path d="M-68-2C-73 37-34 68 3 68c41-1 74-33 65-76Z" fill="#b62f20"/>
+    <ellipse rx="70" ry="55" fill="#ed4829"/>
+    <ellipse rx="64" ry="49" fill="#ff9360"/>
+    <g transform="scale(1 .76)">
+      <circle r="57" fill="#f85d3c"/>
+      <use href="#seeds"/><use href="#seeds" transform="rotate(60)"/>
+      <use href="#seeds" transform="rotate(120)"/><use href="#seeds" transform="rotate(180)"/>
+      <use href="#seeds" transform="rotate(240)"/><use href="#seeds" transform="rotate(300)"/>
+      <path d="m0-10 21-29-12 32 35 6L10 4l13 32L0 10l-22 26 12-31-35-6 36-5-12-33Z" fill="#ffb475"/>
+    </g>
+    <path d="M31-41q18 7 25 19" stroke="#ffe0a8" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <use href="#leaf" transform="translate(192 166) rotate(160) scale(1.24 1.05)"/>
+  <use href="#leaf" transform="translate(191 168) rotate(23) scale(.76 .73)"/>
+  <path d="m313 167 4-3m-21 0 2 2m0-103 4-3M94 143l-3-3m234 10 3-2m-57 46-4 2" stroke="#63532f" stroke-width="4" stroke-linecap="round"/>
+  <use href="#glint" x="67" y="92"/><use href="#glint" transform="translate(83 78) scale(.55)"/>
+  <use href="#glint" x="379" y="44"/><use href="#glint" transform="translate(351 199) scale(.66)"/>
+</svg>
