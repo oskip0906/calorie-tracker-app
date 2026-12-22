@@ -12,6 +12,7 @@ export async function createIssuer(config, alterClaims = (claims) => claims) {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const key = { ...(await exportJWK(publicKey)), kid: "demo", alg: "RS256", use: "sig" };
   const pending = new Map();
+  const grants = new Map();
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -22,6 +23,7 @@ export async function createIssuer(config, alterClaims = (claims) => claims) {
     });
     if (req.headers.host !== new URL(issuer).host) return invalid(res);
     for (const [id, entry] of pending) if (entry.until <= Date.now()) pending.delete(id);
+    for (const [id, entry] of grants) if (entry.until <= Date.now()) grants.delete(id);
     next();
   });
   app.get("/.well-known/openid-configuration", (_req, res) => {
@@ -31,6 +33,8 @@ export async function createIssuer(config, alterClaims = (claims) => claims) {
       token_endpoint: issuer + "/token",
       jwks_uri: issuer + "/jwks",
       response_types_supported: ["code"],
+      scopes_supported: ["openid", "offline_access"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
       subject_types_supported: ["public"],
       id_token_signing_alg_values_supported: ["RS256"],
       token_endpoint_auth_methods_supported: ["client_secret_basic"],
@@ -52,7 +56,8 @@ export async function createIssuer(config, alterClaims = (claims) => claims) {
     if (
       client_id !== client ||
       redirect_uri !== callback ||
-      scope !== "openid" ||
+      scope !== "openid offline_access" ||
+      req.query.prompt !== "consent" ||
       response_type !== "code" ||
       method !== "S256" ||
       ![state, nonce, challenge].every((s) => typeof s === "string" && /^[\w-]{43}$/.test(s))
@@ -86,31 +91,44 @@ export async function createIssuer(config, alterClaims = (claims) => claims) {
     res.redirect(303, callback + "?" + new URLSearchParams({ state: login.state, code }));
   });
   app.post("/token", async (req, res) => {
-    const { code, code_verifier: verifier, redirect_uri, grant_type } = req.body;
-    const login = pending.get(code);
-    pending.delete(code);
-    if (
-      !login?.account ||
-      grant_type !== "authorization_code" ||
-      redirect_uri !== callback ||
-      req.headers.authorization !== "Basic " + Buffer.from(client + ":" + secret).toString("base64") ||
-      typeof verifier !== "string" ||
-      createHash("sha256").update(verifier).digest("base64url") !== login.challenge
-    )
+    if (req.headers.authorization !== "Basic " + Buffer.from(client + ":" + secret).toString("base64"))
       return invalid(res);
+    const { code, code_verifier: verifier, redirect_uri, grant_type, refresh_token } = req.body;
+    let account, nonce;
+    if (grant_type === "authorization_code") {
+      const login = pending.get(code);
+      pending.delete(code);
+      if (
+        !login?.account ||
+        redirect_uri !== callback ||
+        typeof verifier !== "string" ||
+        createHash("sha256").update(verifier).digest("base64url") !== login.challenge
+      )
+        return invalid(res);
+      account = login.account;
+      nonce = login.nonce;
+    } else if (grant_type === "refresh_token") {
+      const grant = grants.get(refresh_token);
+      if (!grant) return res.status(400).json({ error: "invalid_grant" });
+      grants.delete(refresh_token);
+      account = grant.account;
+    } else return invalid(res);
+    if (grants.size >= 1000) return res.sendStatus(429);
+    const refresh = random();
+    grants.set(refresh, { account, until: Date.now() + 30 * 86400000 });
     const iat = Math.floor(Date.now() / 1000);
     const claims = alterClaims({
       iss: issuer,
       aud: client,
-      sub: login.account,
-      nonce: login.nonce,
+      sub: account,
+      nonce,
       iat,
       exp: iat + 3600,
     });
     const id_token = await new SignJWT(claims)
       .setProtectedHeader({ alg: "RS256", kid: key.kid })
       .sign(privateKey);
-    res.json({ token_type: "Bearer", access_token: random(), expires_in: 3600, id_token });
+    res.json({ token_type: "Bearer", access_token: random(), expires_in: 3600, id_token, refresh_token: refresh });
   });
   app.use((_error, _req, res, _next) => invalid(res));
 

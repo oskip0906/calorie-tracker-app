@@ -11,13 +11,18 @@ const codes = new Map([
   [400, "invalid"],
   [401, "unauthorized"],
   [403, "forbidden"],
-  [404, "missing"],
+  [404, "not_found"],
   [409, "conflict"],
   [413, "too_large"],
   [429, "limited"],
 ]);
-function fail(status) {
-  throw Object.assign(Error(), { status });
+function fail(status, code) {
+  throw Object.assign(Error(), { status, code });
+}
+function utcInstant(value) {
+  const fraction = value.match(/\.(\d+)/)?.[1] ?? "";
+  const normalized = new Date(value).toISOString();
+  return fraction.length > 3 ? normalized.replace("Z", `${fraction.slice(3)}Z`) : normalized;
 }
 function total(entries) {
   if (!entries.length) return null;
@@ -108,7 +113,7 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
       else accounts.set(owner, { timezone, meals: new Map(), receipts: new Map() });
       return { timezone };
     }
-    if (!account) fail(403);
+    if (!account) fail(409, "profile_required");
     const { timezone, meals, receipts } = account;
     const date = new Intl.DateTimeFormat("en-CA", {
       timeZone: timezone,
@@ -120,7 +125,7 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
       return { ...row, total_kcal: total([row]), day: date.format(new Date(row.occurred_at)) };
     }
     function save(meal, id = randomUUID(), revision = 1) {
-      const row = { ...meal, notes: meal.notes ?? "", id, revision };
+      const row = { ...meal, occurred_at: utcInstant(meal.occurred_at), notes: meal.notes ?? "", id, revision };
       meals.set(id, row);
       return row;
     }
@@ -214,14 +219,15 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
   });
   app.use(express.json({ limit: inputLimit, inflate: false }));
   app.post("/v1/calorie-tracker/:operation", async (req, res) => {
+    if (!req.is("application/json")) fail(400);
     const op = req.params.operation;
     const token = req.get("X-Agent-Token");
     const auth = req.get("Authorization");
     let owner;
     if (Object.hasOwn(agent, op)) {
-      if (auth || !token || !/^[a-f0-9]{64}$/.test(token)) fail(401);
+      if (Object.hasOwn(req.headers, "authorization") || !token || !/^[a-f0-9]{64}$/.test(token)) fail(401);
     } else if (Object.hasOwn(browser, op)) {
-      if (token || !auth?.startsWith("Bearer ")) fail(401);
+      if (Object.hasOwn(req.headers, "x-agent-token") || !auth?.startsWith("Bearer ")) fail(401);
       try {
         const { iss, sub } = await verifyIdentity(auth.slice(7));
         if (typeof iss !== "string" || !iss || typeof sub !== "string" || !sub) fail(401);
@@ -238,7 +244,8 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
   });
   app.use((err, _req, res, _next) => {
     const status = codes.has(err.status) ? err.status : 500;
-    res.status(status).json({ error: codes.get(status) ?? "unavailable" });
+    const error = err.code === "profile_required" ? err.code : codes.get(status) ?? "unavailable";
+    res.status(status).json({ error });
   });
   return app;
 }

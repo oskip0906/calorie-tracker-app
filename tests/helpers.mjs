@@ -8,9 +8,24 @@ export function cookie(response, name) {
     ?.split(";")[0];
 }
 
+// Apply headers in arrival order, as a browser does even for late replies.
+export function applyCookies(response, previous = "") {
+  const jar = new Map();
+  for (const item of [...previous.split("; "), ...response.headers.getSetCookie()]) {
+    const [name, value] = item.split(";")[0].split("=");
+    if (value) jar.set(name, value);
+    else jar.delete(name);
+  }
+  return [...jar].map(([name, value]) => name + "=" + value).join("; ");
+}
+
 export async function fixture(t, options) {
   const demo = await startDemo(options);
   t.after(demo.close);
+  return browserFlow(demo);
+}
+
+export function browserFlow(demo) {
   const { origin, config } = demo;
 
   async function begin(account = "alice") {
@@ -20,15 +35,16 @@ export async function fixture(t, options) {
     const url = new URL(start.headers.get("location"));
     assert.equal(url.origin, config.OIDC_ISSUER);
     const page = await fetch(url, { redirect: "error" });
-    const request = (await page.text()).match(/name="request" value="([\w-]+)"/)?.[1];
-    assert.ok(request, "Expected a local account picker");
+    const picker = (await page.text()).match(/name="(request|tx)" value="([\w-]+)"/);
+    assert.ok(picker, "Expected a local account picker");
+    const choice = picker[1] === "tx" ? { sub: account, tx: picker[2] } : { account, request: picker[2] };
     const consent = await fetch(url.origin + "/authorize", {
       method: "POST",
       redirect: "manual",
       headers: { Origin: url.origin },
-      body: new URLSearchParams({ account, request }),
+      body: new URLSearchParams(choice),
     });
-    assert.equal(consent.status, 303);
+    assert.ok([302, 303].includes(consent.status));
     const callback = new URL(consent.headers.get("location"));
     assert.equal(callback.origin, origin);
     return { login, callback, url, start };
@@ -39,8 +55,8 @@ export async function fixture(t, options) {
   async function signIn(account = "alice") {
     const response = await finish(await begin(account));
     assert.equal(response.headers.get("location"), "/");
-    const session = cookie(response, "tracker-session");
-    assert.ok(session, "Expected the session cookie");
+    const session = applyCookies(response);
+    assert.ok(cookie(response, "tracker-session"), "Expected the session cookie");
     const info = await (await fetch(origin + "/api/session", { headers: { Cookie: session } })).json();
     assert.equal(info.authenticated, true);
     const headers = {

@@ -257,7 +257,10 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                 key={view + day}
                 day={day}
                 week={week}
-                select={(date) => go(view, date)}
+                select={(date) => {
+                  if (date === day) refresh();
+                  else go(view, date);
+                }}
                 refresh={refresh}
                 disabled={busy || !online}
               />

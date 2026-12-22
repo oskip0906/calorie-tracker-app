@@ -76,11 +76,37 @@ test("browser transport sends same-origin JSON and ends a stale session before a
   assert.equal((await db.rpc("profile_get", {})).status, 401);
   assert.equal(calls, 3);
   assert.deepEqual(await b("profile_get"), { timezone: null });
-  const expired = createClient(
+  const resumed = createClient(
     { ...b.info, expires_at: new Date(0).toISOString() },
     () => true,
     () => {},
   );
-  assert.equal((await expired.rpc("profile_get", {})).status, 401);
-  assert.equal(calls, 3);
+  assert.equal((await resumed.rpc("profile_get", {})).status, 200);
+  assert.equal(calls, 5); // Session check, then one request with the same login.
+  cookie = a.headers.Cookie;
+  const stale = createClient(
+    { ...b.info, expires_at: new Date(0).toISOString() },
+    () => true,
+    () => {},
+  );
+  assert.equal((await stale.rpc("profile_set", { timezone: "UTC" })).status, 401);
+  assert.equal(calls, 6); // Only the check. The editor's original login is gone.
+});
+
+test("an expired tab shares its session check and never resends a failed write", async (t) => {
+  const session = { authenticated: true, csrf: "same", expires_at: new Date(0).toISOString() };
+  const exits = [];
+  const db = createClient(session, () => true, (reason) => exits.push(reason));
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    calls.push(path);
+    if (path === "/api/session")
+      return Response.json({ ...session, expires_at: new Date(Date.now() + 3600000).toISOString() });
+    throw Error("Lost reply");
+  });
+  const [, result] = await Promise.all([db.verify(), db.rpc("meal_create", {})]);
+  assert.equal(result.status, 0);
+  assert.ok(db.expiresAt() > Date.now());
+  assert.deepEqual(calls, ["/api/session", "/api/browser/meal_create"]);
+  assert.deepEqual(exits, []);
 });

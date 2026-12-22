@@ -17,6 +17,8 @@ test("gateway receives fixed paths, server credentials and only the selected ide
         calls.push({
           operation: req.params.operation,
           valid:
+            req.get("Content-Type") === "application/json" &&
+            (agent ? bearer === undefined : agent === undefined) &&
             req.get("CF-Access-Client-Id") === clientId &&
             req.get("CF-Access-Client-Secret") === clientSecret &&
             req.get("X-App-Key") === appKey,
