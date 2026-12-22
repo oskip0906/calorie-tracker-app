@@ -1,8 +1,11 @@
 import type { z } from "zod";
+import { profileFull } from "../shared/http.js";
 import type { browser } from "../shared/operations.js";
 
 type Methods = typeof browser;
-type Reply<T> = { error: false; status: 200; data: T } | { error: true; status: number; data: null };
+type Reply<T> =
+  | { error: false; status: 200; data: T }
+  | { error: true; status: number; data: null; code?: "full" };
 
 export type Session = { authenticated: true; csrf: string; expires_at: string };
 
@@ -83,6 +86,8 @@ export function createClient(
         const denied = response.status === 403 && (await response.json()).error !== "csrf";
         if (active()) end(denied ? "denied" : "expired");
       }
+      if (path === "/api/browser/profile_set" && (await profileFull(response)))
+        return { error: true, status: 409, data: null, code: "full" };
       if (!response.ok) return { error: true, status: response.status, data: null };
       const data = await response.json();
       if (!data || response.status !== 200 || !active()) throw Error();

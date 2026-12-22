@@ -69,6 +69,7 @@ function result(value: unknown, isError = false) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], isError };
 }
 class Rejected extends Error {}
+class SaveLimited extends Error {}
 async function call<K extends keyof typeof agent>(
   name: K,
   args: z.input<(typeof agent)[K]["input"]>,
@@ -85,6 +86,7 @@ async function call<K extends keyof typeof agent>(
   });
   if (response.status !== 200) {
     await response.body?.cancel();
+    if (name === "agent_save" && response.status === 429) throw new SaveLimited();
     if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)
       throw new Rejected(
         response.status === 409 ? "Operation conflict" : "Request rejected. Check access and meal details.",
@@ -191,10 +193,11 @@ async function run(name: keyof typeof tools, input: unknown, signal: AbortSignal
   } catch (error) {
     if (error instanceof Rejected) throw error;
     current.unknown = true;
-    return result(
-      { message: "Save outcome unknown. Check operation_status before retrying.", operation_id: current.id },
-      true,
-    );
+    const message =
+      error instanceof SaveLimited
+        ? "Save unconfirmed (429). A request, meal or storage limit may apply. Check operation_status before retrying."
+        : "Save outcome unknown. Check operation_status before retrying.";
+    return result({ message, operation_id: current.id }, true);
   }
 }
 server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {

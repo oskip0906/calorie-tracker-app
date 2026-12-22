@@ -44,13 +44,14 @@ export function providerName() {
 export function Start({ access, online, refresh }: { access: Access; online: boolean; refresh: () => void }) {
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [busy, setBusy] = useState(false);
+  const [full, setFull] = useState(false);
   const [error, setError] = useState("");
   const [zoneError, setZoneError] = useState("");
   const failed = new URLSearchParams(location.search).get("signin") === "failed";
   const locked = busy || !online;
 
   async function start(leave: boolean) {
-    if (typeof access === "string" || locked) return;
+    if (typeof access === "string" || locked || (full && !leave)) return;
     if (!leave && !validZone(zone)) {
       setZoneError("Choose a valid time zone from the list.");
       focus("zone");
@@ -61,6 +62,7 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
     try {
       if (leave) return await access.db.logout();
       const result = await access.db.rpc("profile_set", { timezone: zone });
+      if (result.error && result.code === "full") return setFull(true);
       if (result.error) throw Error();
       refresh();
     } catch {
@@ -114,6 +116,14 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
                 <button className="primary" disabled={locked} onClick={refresh}>
                   Return to journal
                 </button>
+              </>
+            ) : full ? (
+              <>
+                <Heading>Calorie Tracker is full</Heading>
+                <p role="status">
+                  We can’t create a new journal right now. If you already have one, sign out and use the
+                  account you used to create it.
+                </p>
               </>
             ) : (
               <>

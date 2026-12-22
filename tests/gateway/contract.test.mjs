@@ -8,12 +8,13 @@ const meal = {
   occurred_at: "2026-03-08T05:00:00Z",
   items: [{ food: "Soup", portion: "bowl", kcal: 120.125 }],
 };
-async function setup(t) {
+async function setup(t, limits) {
   let clock = Date.parse("2026-03-01T00:00:00Z");
   const app = createGateway({
     clientId: "id",
     clientSecret: "secret",
     appKey: "key",
+    limits,
     now: () => clock,
     verifyIdentity: async (token) => {
       if (token === "alternate") return { iss: "other", sub: "a" };
@@ -72,6 +73,60 @@ test("gateway rejects forged credentials and keys ownership by issuer and subjec
   await ok("profile_set", { timezone: "UTC" });
   assert.deepEqual(await ok("profile_get", {}, "alternate"), { timezone: null });
   assert.equal((await call("profile_set", { timezone: "UTC", owner: "other" }))[0], 400);
+});
+
+test("a full gateway blocks only new profiles and leaves existing journals usable", async (t) => {
+  const { call, ok } = await setup(t, { accounts: 1 });
+  const profile = { timezone: "UTC" };
+  assert.deepEqual(await ok("profile_get", {}, "b"), { timezone: null });
+  await ok("profile_set", profile);
+  const { id } = await ok("meal_create", { meal });
+  assert.deepEqual(await call("profile_set", profile, "b"), [409, { error: "full" }]);
+  assert.deepEqual(await ok("profile_get", {}, "b"), { timezone: null });
+  assert.deepEqual(await ok("profile_get"), profile);
+  await ok("profile_set", { timezone: "America/Toronto" });
+  assert.equal((await ok("profile_get")).timezone, "America/Toronto");
+  assert.equal((await ok("meal_get", { id })).id, id);
+});
+
+test("browser and agent share a rolling create limit, with receipts checked first", async (t) => {
+  const { call, ok, advance } = await setup(t, { daily: 2 });
+  await ok("profile_set", { timezone: "UTC" });
+  const token = "a".repeat(64);
+  const { request_code: code } = await ok("agent_request_access", { client_name: "Test" }, token, true);
+  await ok("connection_request", { code, decision: "approve" });
+  const input = { meal, operation_id: randomUUID() };
+  const receipt = await ok("agent_save", input, token, true);
+  const row = await ok("meal_create", { meal });
+  await ok("meal_update", { id: row.id, revision: 1, meal });
+  await ok("meal_delete", { id: row.id, revision: 2 });
+  const limited = [429, { error: "limited" }];
+  assert.deepEqual(await ok("agent_save", input, token, true), receipt);
+  const operation_id = randomUUID();
+  assert.deepEqual(await call("agent_save", { meal, operation_id }, token, true), limited);
+  assert.deepEqual(await ok("agent_operation_status", { operation_id }, token, true), {
+    operation_id,
+    status: "unknown",
+  });
+  advance(86400000 - 1);
+  assert.deepEqual(await call("meal_create", { meal }), limited);
+  advance(1);
+  await ok("meal_create", { meal });
+});
+
+test("account and storage limits reject new meals without blocking edits or deletes", async (t) => {
+  const limits = { meals: 1 };
+  const { call, ok } = await setup(t, limits);
+  for (const who of ["a", "b"]) await ok("profile_set", { timezone: "UTC" }, who);
+  const { id } = await ok("meal_create", { meal });
+  assert.deepEqual(await call("meal_create", { meal }), [429, { error: "limited" }]);
+  await ok("meal_create", { meal }, "b");
+  limits.storageFull = true;
+  await ok("meal_update", { id, revision: 1, meal });
+  await ok("meal_delete", { id, revision: 2 });
+  assert.deepEqual(await call("meal_create", { meal }), [429, { error: "limited" }]);
+  limits.storageFull = false;
+  await ok("meal_create", { meal });
 });
 
 test("pairing throttle, five minute requests and 24 hour grants", async (t) => {

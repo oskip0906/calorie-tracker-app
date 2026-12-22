@@ -24,6 +24,10 @@ npm start
 
 On macOS or Linux, run `PORT=3123 npm start`. Open [the app on port 3123](http://127.0.0.1:3123) and set `CALORIE_TRACKER_URL=http://127.0.0.1:3123` in your MCP client’s environment. Use the same address in both places.
 
+## When the app is full
+
+Signing in doesn’t reserve a place. The app creates your journal when you confirm your time zone. If the account limit has been reached, you’ll see **Calorie Tracker is full** and setup stops. Choose **Sign out**. If you already have a journal, sign in with the account you used to create it. Existing users can still open their journals and change time zones.
+
 ## Record a meal
 
 1. In **Journal**, use the arrows or select a date. Choose **Add meal**.
@@ -32,6 +36,8 @@ On macOS or Linux, run `PORT=3123 npm start`. Open [the app on port 3123](http:/
 4. Expand a meal to **Edit** or **Delete** it. Review your changes before saving. A date change updates both days. Deletion requires confirmation and can’t be undone.
 
 A meal has 1–50 foods. Meal names, foods and portions allow 1–200 characters each after trimming. Notes allow up to 2,000. Each food needs 0–100,000 kcal with at most three decimal places. Use plain text. The app rejects `<img>` tags and common link patterns such as `://`, `www.`, `data:` and `blob:`. A bare domain can still pass as text.
+
+A new meal can be refused (HTTP 429) if your account reaches 100 new meals in 24 hours or 20,000 meals in total, if app storage is full, or if requests are being throttled. The response doesn’t say which limit applies. Your draft stays open for review or **Back to edit**. The app won’t retry automatically. Keep the editor open to retain the draft.
 
 ## Read your journal
 
@@ -63,7 +69,7 @@ The adapter defaults to `http://127.0.0.1:3000`. For a hosted app set `CALORIE_T
 ```
 
 4. Show the person the full preview. Corrections require a fresh preview. Only after explicit confirmation call `save_meal` with the latest `draft_id`. Drafts live only in the running adapter.
-5. If a response is lost, call `operation_status` with the draft ID as `operation_id` before retrying. An identical retry returns the original receipt, even after deletion.
+5. If a response is lost or a save returns HTTP 429, call `operation_status` with the draft ID as `operation_id` before retrying. A 429 is an error. Only a successful `saved` receipt with the matching operation ID confirms a save. An identical retry returns the original receipt, even after deletion.
 6. Use `get_day` or `get_history` with a local `date` in YYYY-MM-DD format. Pass `next_cursor` as `cursor` for more meals. Restart paging if the version changes.
 
 With form elicitation the person must accept the confirmation form. Declining or closing the form discards the draft. Set the client timeout longer than five minutes. If the request times out or the client cancels while waiting for confirmation, nothing is saved and you can try the same draft again. Once a save starts, cancellation cannot stop it. Without elicitation the client is responsible for getting explicit human confirmation.
@@ -95,6 +101,14 @@ A login lasts up to 30 days from sign-in. Without a refresh token the session en
 `npm test` checks types, builds the application and tests journal rendering, meal drafts, history, access and the API. It uses synthetic accounts, a local signing key, a loopback gateway and the MCP SDK over stdio. It does not connect to a hosted provider or database. Database locking, deployed routing and live provider settings need separate verification.
 
 With Chrome installed, run `npm run test:browser` to check double taps, held keys, keyboard focus, same-day refresh, session renewal, conflicting edits and deletes, agent permissions and theme startup. If `google-chrome` is unavailable on your path, set `CHROME_PATH` to the browser executable. The checks use a temporary profile and the local demo.
+
+To check capacity handling against the local stub, run the following after `npm ci`. The Chrome tests use a one-account limit for setup and simulate full storage for meal review. They count gateway requests to check for retries.
+
+```sh
+npm run build
+node --test tests/gateway/contract.test.mjs tests/smoke/gateway.test.mjs tests/smoke/outcome.test.mjs
+node --test --test-name-pattern="full profile|limited meal" tests/browser/dialogs.test.mjs
+```
 
 ### Optional disposable gateway check
 
