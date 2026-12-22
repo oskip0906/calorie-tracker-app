@@ -1,10 +1,53 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { get } from "node:http";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { applyCookies, cookie } from "../helpers.mjs";
+
+test("hosted entry directly imports Express in source and at runtime", async () => {
+  for (const path of ["../../src/index.ts", "../../dist/index.js"]) {
+    const entry = await readFile(new URL(path, import.meta.url), "utf8");
+    assert.match(entry, /^import express from ["']express["']/m);
+  }
+});
+
+test("inspection sees every API route without settings, but requests fail closed", async (t) => {
+  delete process.env.APP_ORIGIN;
+  const { default: app } = await import("../../dist/index.js?inspection");
+  // Mirror the builder's inspection of top-level Express routes before any requests.
+  const routes = app.router.stack.map((layer) => layer.route).filter(Boolean);
+  for (const [method, paths] of [
+    ["get", ["health", "login", "callback", "session"]],
+    ["post", ["logout", "browser/:name", "agent/:name"]],
+  ]) {
+    for (const path of paths) {
+      assert.ok(routes.some((r) => r.path === "/api/" + path && r.methods[method]), path);
+    }
+  }
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server[Symbol.asyncDispose]());
+  for (const path of ["health", "session", "login"]) {
+    const response = await fetch("http://127.0.0.1:" + server.address().port + "/api/" + path);
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: "unavailable" });
+  }
+});
+
+test("the built journal references static assets under public", async () => {
+  const root = new URL("../../public/", import.meta.url);
+  const html = await readFile(new URL("index.html", root), "utf8");
+  assert.match(html, /<title>Calorie Tracker<\/title>/);
+  assert.match(html, /src="\/theme\.js"/);
+  assert.match(html, /src="\/assets\/[^"]+\.js"/);
+  assert.match(html, /href="\/assets\/[^"]+\.css"/);
+  for (const [, path] of html.matchAll(/(?:src|href)="\/([^"]+)"/g)) {
+    assert.ok((await readFile(new URL(path, root))).length, path);
+  }
+});
 
 async function hosted(t, issuer, refresh) {
   const origin = "https://tracker.invalid";
@@ -119,6 +162,8 @@ async function hosted(t, issuer, refresh) {
 test("hosted entry uses the configured origin and secure cookies across instances", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { first, params, session, instance } = await hosted(t, "https://identity.invalid/tenant");
+  assert.deepEqual(JSON.parse((await first("/api/health")).body), { ok: true });
+  assert.equal((await first("/index.html")).status, 404);
   assert.equal(params.get("scope"), "openid");
   assert.ok(!params.has("access_type") && !params.has("prompt"));
   process.env.SESSION_KEY = randomBytes(32).toString("hex");

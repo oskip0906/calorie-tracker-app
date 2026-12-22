@@ -1,5 +1,7 @@
-import { createApp } from "./server/app.js";
+import express from "express";
+import { installRoutes } from "./server/app.js";
 import { settings } from "./server/config.js";
 
-const app = createApp(settings(process.env));
+const app = express();
+installRoutes(app, () => settings(process.env));
 export default app;

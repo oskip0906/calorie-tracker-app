@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import type { Express, Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import { EncryptJWT, jwtDecrypt } from "jose";
 import * as oidc from "openid-client";
 import type { Settings } from "./config.js";
@@ -52,7 +52,7 @@ async function discover(settings: Settings) {
   return provider;
 }
 
-export function installAuth(app: Express, settings: Settings) {
+export function createAuth(settings: Settings) {
   const origin = settings.APP_ORIGIN;
   const callback = origin + "/api/callback";
   const secure = origin.startsWith("https:");
@@ -188,7 +188,7 @@ export function installAuth(app: Express, settings: Settings) {
     }
   }
 
-  app.get(["/api/login", "/api/session"], (req, res, next) => {
+  function checkOrigin(req: Request, res: Response, next: NextFunction) {
     if (
       req.get("X-Agent-Token") !== undefined ||
       (req.headers.origin && req.headers.origin !== origin) ||
@@ -198,9 +198,9 @@ export function installAuth(app: Express, settings: Settings) {
       return;
     }
     next();
-  });
+  }
 
-  app.get("/api/login", async (req, res) => {
+  async function login(req: Request, res: Response) {
     try {
       const config = await provider();
       const verifier = oidc.randomPKCECodeVerifier();
@@ -224,9 +224,9 @@ export function installAuth(app: Express, settings: Settings) {
     } catch {
       res.redirect(303, "/?signin=failed");
     }
-  });
+  }
 
-  app.get("/api/callback", async (req, res) => {
+  async function handleCallback(req: Request, res: Response) {
     const login = await transaction.get(req);
     transaction.clear(res);
     try {
@@ -247,9 +247,9 @@ export function installAuth(app: Express, settings: Settings) {
     } catch {
       res.redirect(303, "/?signin=failed");
     }
-  });
+  }
 
-  app.get("/api/session", async (req, res) => {
+  async function session(req: Request, res: Response) {
     const stored = await readSession(req, res);
     const current = stored && (await fresh(res, stored));
     res.json(
@@ -261,7 +261,7 @@ export function installAuth(app: Express, settings: Settings) {
           }
         : { authenticated: false },
     );
-  });
+  }
 
   async function authenticate(req: Request, res: Response) {
     const current = await readSession(req);
@@ -282,7 +282,7 @@ export function installAuth(app: Express, settings: Settings) {
     return current;
   }
 
-  app.post("/api/logout", async (req, res) => {
+  async function logout(req: Request, res: Response) {
     // Sign-out must always work, even when the provider is unavailable.
     const current = await authenticate(req, res);
     if (!current) return;
@@ -294,9 +294,9 @@ export function installAuth(app: Express, settings: Settings) {
     credentials(current.sid).clear(res);
     transaction.clear(res);
     res.json({ ok: true });
-  });
+  }
 
-  return async function authorizeBrowser(req: Request, res: Response) {
+  async function authorizeBrowser(req: Request, res: Response) {
     const stored = await authenticate(req, res);
     if (!stored) return;
     const current = await fresh(res, stored);
@@ -317,5 +317,7 @@ export function installAuth(app: Express, settings: Settings) {
         credentials(current.sid).clear(res);
       },
     };
-  };
+  }
+
+  return { checkOrigin, login, callback: handleCallback, session, logout, authorizeBrowser };
 }
