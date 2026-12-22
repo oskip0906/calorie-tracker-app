@@ -61,6 +61,19 @@ test("the built journal references static assets under public", async () => {
   }
 });
 
+test("the built privacy notice shares the journal stylesheet and only loads the theme script", async () => {
+  const home = await readFile(new URL("public/index.html", root), "utf8");
+  const privacy = await readFile(new URL("public/privacy.html", root), "utf8");
+  const stylesheet = home.match(/href="\/assets\/[^"]+\.css"/)[0];
+  assert.ok(privacy.includes(stylesheet));
+  assert.deepEqual(privacy.match(/<script\b[^>]*>/g), ['<script src="/theme.js">']);
+  assert.match(privacy, /<h1>Privacy in Calorie Tracker<\/h1>/);
+  assert.match(privacy, /<code>openid<\/code>/);
+  assert.match(privacy, /up to 24 hours/);
+  assert.match(privacy, /a record of the save remains without the meal details/);
+  assert.match(privacy, /href="\/">Back to Calorie Tracker<\/a>/);
+});
+
 const origin = "https://tracker.invalid";
 const random = () => randomBytes(32).toString("hex");
 
