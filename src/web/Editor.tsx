@@ -117,24 +117,23 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
     setBusy(true);
     setError("");
     try {
-      const table = db.from("meals");
-      const write = base
-        ? (remove ? table.delete() : table.update(review!)).eq("id", base.id).eq("revision", base.revision)
-        : table.insert(review!);
-      const response = await write.select().maybeSingle();
+      const response = base
+        ? await db.rpc(
+            remove ? "meal_delete" : "meal_update",
+            remove
+              ? { id: base.id, revision: base.revision }
+              : { id: base.id, revision: base.revision, meal: review! },
+          )
+        : await db.rpc("meal_create", { meal: review! });
       if (response.error) {
-        if (!response.status || response.status >= 500) throw Error();
-        setError("Change rejected. Review the details and try again.");
-        return;
-      }
-      if (!response.data && base) {
-        const current = await db.from("meals").select().eq("id", base.id).maybeSingle();
-        if (current.error) {
-          setError("Entry unavailable. Refresh and review before trying again.");
-          return;
-        }
-        if (current.data) setStale(current.data as Entry);
-        else finish("Entry unavailable.");
+        if (response.status === 409 && base) {
+          const current = await db.rpc("meal_get", { id: base.id });
+          if (!current.error) setStale(current.data);
+          else if (current.status === 404) finish("Entry unavailable.");
+          else setError("Entry unavailable. Refresh and review before trying again.");
+        } else if (base && response.status === 404) finish("Entry unavailable.");
+        else if (!response.status || response.status >= 500) throw Error();
+        else setError("Change rejected. Review the details and try again.");
         return;
       }
       finish(

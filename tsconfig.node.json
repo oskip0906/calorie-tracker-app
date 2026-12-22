@@ -5,5 +5,5 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["src/server", "src/shared", "src/mcp"]
+  "include": ["src/index.ts", "src/server", "src/shared", "src/mcp", "src/web/api.ts"]
 }

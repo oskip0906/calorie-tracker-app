@@ -1,0 +1,52 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createClient, getSession } from "../../dist/web/api.js";
+import { fixture } from "../helpers.mjs";
+
+test("browser transport sends same-origin JSON and ends a stale session before a cross-account write", async (t) => {
+  const { signIn, origin } = await fixture(t);
+  const a = await signIn();
+  const b = await signIn("bob");
+  const request = globalThis.fetch;
+  let cookie = a.headers.Cookie;
+  let active = true;
+  let calls = 0;
+  // Supply the cookie jar and origin a browser normally manages. Keep the
+  // application server, ID token verification and gateway on real loopback HTTP.
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (typeof url !== "string" || !url.startsWith("/")) return request(url, init);
+    calls++;
+    assert.equal(init.mode, "same-origin");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    const headers = new Headers(init.headers);
+    headers.set("Cookie", cookie);
+    if (init.method === "POST") {
+      assert.equal(init.referrerPolicy, "same-origin");
+      assert.equal(headers.get("Content-Type"), "application/json");
+      headers.set("Origin", origin);
+    }
+    return request(origin + url, { ...init, headers });
+  });
+  const db = createClient(
+    await getSession(),
+    () => active,
+    () => {
+      active = false;
+    },
+  );
+  assert.equal((await db.rpc("profile_set", { timezone: "UTC" })).status, 200);
+  cookie = b.headers.Cookie;
+  assert.equal((await db.rpc("profile_set", { timezone: "America/Toronto" })).status, 403);
+  assert.equal(active, false);
+  assert.equal((await db.rpc("profile_get", {})).status, 401);
+  assert.equal(calls, 3);
+  assert.deepEqual(await b("profile_get"), { timezone: null });
+  const expired = createClient(
+    { ...b.info, expires_at: new Date(0).toISOString() },
+    () => true,
+    () => {},
+  );
+  assert.equal((await expired.rpc("profile_get", {})).status, 401);
+  assert.equal(calls, 3);
+});
