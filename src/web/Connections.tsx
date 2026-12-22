@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { focus, Heading, Modal, Notice, stamp, validZone, ZoneField, type Client } from "./ui.js";
+import {
+  ConfirmButton,
+  focus,
+  Heading,
+  Modal,
+  Notice,
+  stamp,
+  validZone,
+  ZoneField,
+  type Client,
+} from "./ui.js";
 import { providerName } from "./Access.js";
 import type { Theme } from "./appearance.js";
 import { Icon } from "./Icon.js";
@@ -38,20 +48,20 @@ export function Consent({
       busy={!!busy}
       actions={
         <>
-          <button
+          <ConfirmButton
             className="outline"
             disabled={!!busy || !online || expired}
             onClick={() => decide("cancel")}
           >
             Cancel request
-          </button>
-          <button
+          </ConfirmButton>
+          <ConfirmButton
             className="primary"
             disabled={!!busy || !online || expired}
             onClick={() => decide("approve")}
           >
             {busy || "Allow for 24 hours"}
-          </button>
+          </ConfirmButton>
         </>
       }
     >
@@ -343,12 +353,18 @@ export function Agents({
           busy={!!busy}
           actions={
             <>
-              <button data-first className="outline" disabled={!!busy} onClick={() => setConfirm(undefined)}>
+              <button
+                type="button"
+                data-first
+                className="outline"
+                disabled={!!busy}
+                onClick={() => setConfirm(undefined)}
+              >
                 Keep connected
               </button>
-              <button className="danger" disabled={locked} onClick={revoke}>
+              <ConfirmButton className="danger" disabled={locked} onClick={revoke}>
                 {busy || "Revoke access"}
-              </button>
+              </ConfirmButton>
             </>
           }
         >
@@ -485,16 +501,22 @@ export function Settings({
           busy={!!busy}
           actions={
             <>
-              <button data-first className="outline" disabled={!!busy} onClick={() => setConfirm(null)}>
+              <button
+                type="button"
+                data-first
+                className="outline"
+                disabled={!!busy}
+                onClick={() => setConfirm(null)}
+              >
                 Cancel
               </button>
-              <button
+              <ConfirmButton
                 className={confirm === "zone" ? "primary" : "danger"}
                 disabled={!!busy || !online}
                 onClick={apply}
               >
                 {busy || (confirm === "zone" ? "Change time zone" : "Sign out")}
-              </button>
+              </ConfirmButton>
             </>
           }
         >

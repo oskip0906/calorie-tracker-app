@@ -68,10 +68,10 @@ export function DateControls({
           cancel={close}
           actions={
             <>
-              <button className="outline" onClick={close}>
+              <button type="button" className="outline" onClick={close}>
                 Cancel
               </button>
-              <button className="primary" form="date-picker">
+              <button type="submit" className="primary" form="date-picker">
                 Apply
               </button>
             </>

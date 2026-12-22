@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Entry, Meal } from "../shared/meal.js";
 import { blankFood, makeDraft, occurrences, prepare } from "./draft.js";
-import { focus, Modal, Notice, pretty, Review, stamp, type Client } from "./ui.js";
+import { ConfirmButton, focus, Modal, Notice, pretty, Review, stamp, type Client } from "./ui.js";
 import { Icon } from "./Icon.js";
 
 type Props = {
@@ -33,7 +33,7 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
   function title() {
     if (discard) return "Discard changes?";
     if (latest) return recovery === "conflict" ? "This meal changed" : "Check the current meal";
-    if (recovery === "conflict") return "This meal changed";
+    if (recovery === "conflict") return busy ? "Checking current meal…" : "Couldn’t load the current meal";
     if (recovery) return remove ? "Deletion unconfirmed" : "Save unconfirmed";
     if (remove) return "Delete meal?";
     if (review) return base ? "Review changes" : "Review meal";
@@ -124,7 +124,7 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
   }
 
   async function save() {
-    if (!online || busy || recovery) return;
+    if (!online || busy || recovery || discard || (!remove && !review)) return;
     setBusy(true);
     setError("");
     const result = base
@@ -174,32 +174,37 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
     if (discard)
       return (
         <>
-          <button className="outline" data-first onClick={() => setDiscard(false)}>
+          <button type="button" className="outline" data-first onClick={() => setDiscard(false)}>
             Keep editing
           </button>
-          <button className="danger" onClick={discardDraft}>
+          <ConfirmButton className="danger" onClick={discardDraft}>
             Discard changes
-          </button>
+          </ConfirmButton>
         </>
       );
     if (latest)
       return (
         <>
-          <button className="outline" onClick={close}>
+          <button type="button" className="outline" onClick={close}>
             Cancel
           </button>
-          <button className="primary" onClick={() => reload(latest)}>
+          <ConfirmButton className="primary" onClick={() => reload(latest)}>
             Review current entry
-          </button>
+          </ConfirmButton>
         </>
       );
     if (recovery)
       return (
         <>
-          <button className="outline" disabled={busy} onClick={close}>
+          <button type="button" className="outline" disabled={busy} onClick={close}>
             Close
           </button>
-          <button className="primary" disabled={busy || !online} onClick={base ? checkMeal : close}>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || !online}
+            onClick={base ? checkMeal : close}
+          >
             {busy ? "Checking…" : base ? "Check meal" : "Check journal"}
           </button>
         </>
@@ -208,6 +213,7 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
       return (
         <>
           <button
+            type="button"
             className="outline"
             data-first={remove || undefined}
             disabled={busy}
@@ -222,7 +228,7 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
           >
             {remove ? "Cancel" : "Back to edit"}
           </button>
-          <button className={remove ? "danger" : "primary"} disabled={!online || busy} onClick={save}>
+          <ConfirmButton className={remove ? "danger" : "primary"} disabled={!online || busy} onClick={save}>
             {busy
               ? remove
                 ? "Deleting…"
@@ -232,7 +238,7 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
                 : base
                   ? "Save changes"
                   : "Save meal"}
-          </button>
+          </ConfirmButton>
         </>
       );
     return (
@@ -240,9 +246,9 @@ export function Editor({ db, zone, date, online, entry, remove, cancel, finish }
         <button type="button" className="outline" onClick={close}>
           Cancel
         </button>
-        <button type="submit" form="meal-form" className="primary">
+        <ConfirmButton form="meal-form" className="primary">
           {base ? "Review changes" : "Review meal"}
-        </button>
+        </ConfirmButton>
       </>
     );
   }

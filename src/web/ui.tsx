@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { local, total, type Meal } from "../shared/meal.js";
 import { Icon } from "./Icon.js";
 export type { Client } from "./api.js";
@@ -40,8 +40,52 @@ type DialogProps = {
   wide?: boolean;
 };
 
+type ConfirmProps = {
+  children: ReactNode;
+  className: string;
+  disabled?: boolean;
+} & ({ onClick: () => void; form?: never } | { form: string; onClick?: never });
+
+// A new choice can appear under the finger that opened it. Touch clicks can
+// both have detail 1, even when a mouse would report a double-click.
+export function ConfirmButton({ children, className, disabled, onClick, form }: ConfirmProps) {
+  const [ready, setReady] = useState(false);
+  const spacePressed = useRef(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setReady(true), 500);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <button
+      type={form ? "submit" : "button"}
+      form={form}
+      className={className}
+      disabled={!ready || disabled}
+      onKeyDown={(event) => {
+        if (event.key === " ") spacePressed.current = !event.repeat;
+      }}
+      onBlur={() => {
+        spacePressed.current = false;
+      }}
+      onKeyUp={(event) => {
+        // Space activates a button on release, even if focus changed during a hold.
+        if (event.key !== " ") return;
+        if (!spacePressed.current) event.preventDefault();
+        spacePressed.current = false;
+      }}
+      onClick={(event) => {
+        if (event.detail > 1) event.preventDefault();
+        else onClick?.();
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function Modal({ title, children, actions, cancel, busy = false, wide = false }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -50,6 +94,7 @@ export function Modal({ title, children, actions, cancel, busy = false, wide = f
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.scrollTop = 0;
+    body.current!.scrollTop = 0;
     const initial = dialog.querySelector<HTMLElement>("[data-first]");
     if (initial) initial.focus();
     else dialog.querySelector("h2")?.focus({ preventScroll: true });
@@ -65,6 +110,14 @@ export function Modal({ title, children, actions, cancel, busy = false, wide = f
         if (!busy) cancel();
       }}
       onKeyDown={(event) => {
+        if (
+          event.repeat &&
+          ((event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement)) ||
+            (event.key === " " && event.target instanceof HTMLButtonElement))
+        ) {
+          event.preventDefault();
+          return;
+        }
         if (event.key !== "Tab") return;
         const stops = event.currentTarget.querySelectorAll<HTMLElement>(
           "button:enabled, input:enabled, textarea:enabled, select:enabled",
@@ -85,7 +138,16 @@ export function Modal({ title, children, actions, cancel, busy = false, wide = f
         }
       }}
     >
-      <div className="dialog-body stack">
+      <div
+        className="dialog-body stack"
+        ref={body}
+        onFocus={(event) => {
+          // Browsers may only reveal the caret when tabbing into a textarea.
+          if (event.target.matches("input, textarea, select, button:focus-visible")) {
+            event.target.scrollIntoView({ block: "nearest" });
+          }
+        }}
+      >
         <div className="between">
           <h2 id="dialog-title" tabIndex={-1}>
             {title}
@@ -96,7 +158,10 @@ export function Modal({ title, children, actions, cancel, busy = false, wide = f
         </div>
         {children}
       </div>
-      <div className="actions">{actions}</div>
+      {/* Never turn a clicked button into the next step's submitter during its default action. */}
+      <div className="actions" key={title}>
+        {actions}
+      </div>
     </dialog>
   );
 }

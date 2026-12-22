@@ -1,0 +1,262 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import { fixture } from "../helpers.mjs";
+import { chrome } from "./chrome.mjs";
+
+const item = { food: "Soup", portion: "1 bowl", kcal: 120 };
+const meal = { label: "Lunch", occurred_at: new Date().toISOString(), notes: "", items: [item, item, item] };
+const action = "document.querySelector('dialog .actions button:last-child')";
+const title = "document.querySelector('#dialog-title')?.textContent";
+
+async function journal(t, width, seed = false) {
+  const { origin, signIn } = await fixture(t);
+  const db = await signIn();
+  await db("profile_set", { timezone: "UTC" });
+  const entry = seed && (await db("meal_create", { meal }));
+  const page = await chrome(t);
+  const { send, run, until, size } = page;
+  await size(width, width < 600 ? 800 : 900);
+  await send("Network.setCookie", {
+    url: origin,
+    name: "tracker-session",
+    value: db.headers.Cookie.slice("tracker-session=".length),
+    httpOnly: true,
+  });
+  await send("Page.navigate", { url: origin });
+  await until("document.querySelector('#add:enabled')");
+  async function fill(id, text) {
+    await run(`document.getElementById('${id}').select()`);
+    await send("Input.insertText", { text });
+  }
+  async function point(label) {
+    await until(`${action}?.textContent.trim() === "${label}" && !${action}.disabled`);
+    return run(`(() => {
+      const {x,y,width,height} = ${action}.getBoundingClientRect();
+      return {x: x+width/2, y: y+height/2};
+    })()`);
+  }
+  async function open(edit) {
+    await run("document.querySelector('summary').click()");
+    await run(`document.querySelector('footer button[aria-label^="${edit} "]').click()`);
+    await until("document.querySelector('dialog[open]')");
+  }
+  return { ...page, db, entry, origin, fill, point, open };
+}
+
+for (const [width, count] of [
+  [360, 1],
+  [1280, 12],
+]) {
+  test(`Review needs a separate Save at ${width}px with ${count} ${count === 1 ? "food" : "foods"}`, async (t) => {
+    const { run, until, fill, point, click, tap, key, send } = await journal(t, width);
+    await run("document.querySelector('#add').click()");
+    await until("document.querySelector('#label')");
+    await fill("label", "Lunch");
+    for (let i = 0; i < count; i++) {
+      if (i) {
+        await run("document.querySelector('#meal-form fieldset .soft').click()");
+        await until(`document.activeElement.id === "food${i}"`);
+      }
+      await fill("food" + i, item.food);
+      await fill("portion" + i, item.portion);
+      await fill("kcal" + i, String(item.kcal));
+    }
+    const review = await point("Review meal");
+    const press = width === 360 ? tap : click;
+    await press(review);
+    await until(`${title} === "Review meal"`);
+    await press(review, 2);
+    assert.equal(await run(`${action}?.disabled`), true);
+    if (width === 360) await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [review] });
+    const save = await point("Save meal");
+    if (width === 360) {
+      await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await wait(80);
+      assert.equal(await run(title), "Review meal");
+    }
+    await run(`${action}.focus()`);
+    await key("Enter", 13, true);
+    await key(" ", 32, true);
+    await click(save, 2);
+    assert.equal(await run(`${action}?.textContent`), "Save meal");
+    assert.equal(await run(`${action}?.disabled`), false);
+    if (width === 360) await key(" ", 32);
+    else await click(save);
+    await until("document.querySelector('.feedback button') && document.querySelector('summary')");
+    assert.equal(await run("document.querySelectorAll('summary').length"), 1);
+    await run("document.querySelector('.feedback button').click()");
+    await until("document.activeElement.id === 'heading'");
+  });
+}
+
+for (const [mode, width] of [
+  ["Edit", 360],
+  ["Edit", 1280],
+  ["Delete", 360],
+]) {
+  test(`stale ${mode} at ${width}px opens the current revision for a fresh decision`, async (t) => {
+    const { db, entry, run, until, open, fill, click, tap, key, point } = await journal(t, width, true);
+    await open(mode);
+    const { id, revision } = entry;
+    await db("meal_update", { id, revision, meal: { ...meal, label: "New lunch" } });
+    if (mode === "Edit") {
+      await fill("label", "My edit");
+      const review = await point("Review changes");
+      await click(review);
+      await click(review, 2);
+      await click(await point("Save changes"));
+    } else {
+      await click(await point("Delete meal"));
+    }
+    const current = await point("Review current entry");
+    if (mode === "Edit") {
+      if (width === 360) {
+        await run(`${action}.focus()`);
+        await key("Enter", 13);
+      } else await click(current);
+      await until(`${title} === "Edit meal"`);
+      if (width === 360) await tap(current);
+      assert.equal(await run("document.querySelector('#label').value"), "New lunch");
+      assert.equal((await db("meal_get", { id })).revision, revision + 1);
+      await fill("label", "Edited current lunch");
+      await click(await point("Review changes"));
+      await click(await point("Save changes"));
+      await until("document.querySelector('.feedback')");
+      assert.equal((await db("meal_get", { id })).label, "Edited current lunch");
+    } else {
+      await tap(current);
+      await wait(230);
+      await tap(current);
+      await until(`${title} === "Delete meal?"`);
+      const confirm = await point("Delete meal");
+      assert.equal((await db("meal_get", { id })).label, "New lunch");
+      // Leave the browser's multi-tap sequence before the intentional tap.
+      await wait(550);
+      await tap(confirm);
+      await until("document.querySelector('.feedback')");
+      assert.equal((await db.post("meal_get", { id })).status, 404);
+    }
+  });
+}
+
+test("Tab keeps the focused field visible above the actions through Notes", async (t) => {
+  const { open, run, size, key, send } = await journal(t, 360, true);
+  await open("Edit");
+  for (const [width, height, scale = 100] of [
+    [360, 640],
+    [360, 740],
+    [360, 800],
+    [390, 844],
+    [412, 915],
+    [1280, 900],
+    [1280, 720],
+    [1280, 900, 200],
+    [1280, 720, 200],
+  ]) {
+    await size(width, height);
+    await send("Page.setFontSizes", { fontSizes: { standard: (16 * scale) / 100 } });
+    assert.equal(await run("getComputedStyle(document.documentElement).fontSize"), (16 * scale) / 100 + "px");
+    await run("document.querySelector('#dialog-title').focus()");
+    let field;
+    for (let i = 0; i < 36 && field !== "notes"; i++) {
+      await key("Tab", 9);
+      const state = await run(`(() => {
+        const el = document.activeElement;
+        const {top, bottom} = el.getBoundingClientRect();
+        const dialog = el.closest('dialog');
+        return {field: el.id || el.ariaLabel || el.textContent,
+          visible: !!dialog && top >= dialog.getBoundingClientRect().top - 1 &&
+            bottom <= dialog.querySelector('.dialog-body').getBoundingClientRect().bottom + 1};
+      })()`);
+      field = state.field;
+      assert.ok(state.visible, `${width}×${height} at ${scale}% obscures ${field}`);
+    }
+    assert.equal(field, "notes");
+  }
+});
+
+test("agent decisions and revocation require fresh input after review", async (t) => {
+  const { origin, run, until, fill, click, point, send } = await journal(t, 360);
+  const request = await fetch(origin + "/api/agent/agent_request_access", {
+    method: "POST",
+    headers: { "X-Agent-Token": randomBytes(32).toString("hex"), "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Test client" }),
+  });
+  const { request_code } = await request.json();
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('#code')");
+  await fill("code", request_code);
+  await run("document.querySelector('#review-code').click()");
+  await until(`${title} === "Review agent access"`);
+  assert.equal(await run("document.querySelectorAll('dialog .actions button:disabled').length"), 2);
+  const allow = await point("Allow for 24 hours");
+  await send("Network.enable");
+  const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+  await send("Network.emulateNetworkConditions", { ...network, offline: true });
+  await until("document.querySelectorAll('dialog .actions button:disabled').length === 2");
+  await send("Network.emulateNetworkConditions", { ...network, offline: false });
+  await until("document.querySelectorAll('dialog .actions button:enabled').length === 2");
+  await click(allow, 2);
+  await wait(60);
+  assert.equal(await run(title), "Review agent access");
+  await click(allow);
+  await until("document.body.innerText.includes('Agent access approved.')");
+  await until("document.querySelector('article button:enabled')");
+  await run("document.querySelector('article button').click()");
+  assert.equal(await run(`${action}.disabled`), true);
+  await click(await point("Revoke access"));
+  await until("document.body.innerText.includes('Access revoked.')");
+});
+
+test("discard, time zone and sign-out keep a safe first action", async (t) => {
+  const { run, until, fill, point, click, db } = await journal(t, 360);
+  await run("document.querySelector('#add').click()");
+  await until("document.querySelector('#label')");
+  await fill("label", "Unsaved meal");
+  await run("document.querySelector('dialog .actions button').click()");
+  await until(`${title} === 'Discard changes?'`);
+  assert.equal(await run("document.activeElement.textContent"), "Keep editing");
+  assert.equal(await run(`${action}.disabled`), true);
+  await click(await point("Discard changes"));
+  await until("!document.querySelector('dialog') && !history.state?.editing");
+  await run("document.querySelector('#nav-settings').click()");
+  await until("document.querySelector('#zone')");
+  await fill("zone", "Asia/Tokyo");
+  for (const [open, confirm] of [
+    ["Review change", "Change time zone"],
+    ["Sign out", "Sign out"],
+  ]) {
+    await run(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim() === "${open}").click()`);
+    assert.equal(await run("document.activeElement.textContent"), "Cancel");
+    assert.equal(await run(`${action}.disabled`), true);
+    const next = await point(confirm);
+    assert.equal((await db("profile_get")).timezone, "UTC");
+    if (open === "Sign out") await click(next);
+    else await run("document.activeElement.click()");
+    await until("!document.querySelector('dialog')");
+  }
+  await until("document.body.innerText.includes('Continue with')");
+});
+
+test("the saved and system palettes apply before the app bundle loads", async (t) => {
+  const { run, send, until, origin } = await journal(t, 1280);
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: ["*/assets/*.js"] });
+  for (const [system, preference, expected] of [
+    ["dark", null, "dark"],
+    ["light", "dark", "dark"],
+    ["dark", "light", "light"],
+  ]) {
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: system }] });
+    if (preference) await run(`localStorage.setItem('calorie-theme','${preference}')`);
+    await send("Page.navigate", { url: origin + "?system=" + system + "&theme=" + preference });
+    await until(`location.search.endsWith("theme=${preference}") && document.readyState === 'complete'`);
+    assert.equal(await run("document.getElementById('root').childElementCount"), 0);
+    assert.equal(
+      await run("getComputedStyle(document.body).backgroundColor"),
+      expected === "dark" ? "rgb(17, 29, 26)" : "rgb(250, 248, 242)",
+    );
+  }
+});

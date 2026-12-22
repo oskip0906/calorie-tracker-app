@@ -812,13 +812,21 @@ dialog .actions {
   background: var(--surface);
   border-top: 1px solid var(--rule);
   margin-top: 16px;
-  position: sticky;
-  bottom: 0;
+  flex: none;
+}
+/* Keep the footer out of the fields' scroll area. On very short or narrow
+   screens the entire dialog scrolls, so wrapped actions stay reachable. */
+@media (width > 18em) and (height > 540px) {
+  dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .dialog-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 dialog :is(input, select, button, textarea) {
-  scroll-margin-block: 14px 110px;
-}
-dialog .actions button {
   scroll-margin-block: 14px;
 }
 .fields {
@@ -1275,14 +1283,6 @@ label {
   .ingredient label:nth-child(2),
   .ingredient label:nth-child(3) {
     grid-column: 1 / -1;
-  }
-  dialog .actions {
-    position: static;
-  }
-}
-@media (max-height: 540px) {
-  dialog .actions {
-    position: static;
   }
 }
 @media (forced-colors: active) {

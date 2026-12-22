@@ -272,7 +272,14 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                 {outcome.moved && (
                   <button onClick={() => open(outcome.moved!)}>View {pretty(outcome.moved)}</button>
                 )}
-                <button onClick={() => setOutcome(undefined)}>Dismiss</button>
+                <button
+                  onClick={() => {
+                    setOutcome(undefined);
+                    focus("heading");
+                  }}
+                >
+                  Dismiss
+                </button>
               </Notice>
             )}
             <span className="sr">

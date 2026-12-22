@@ -159,10 +159,14 @@ test("the editor validates Unicode length and decimal input at the first offendi
   const html = render(Editor, { entry, zone, date: day, online: true });
   assert.match(html, /aria-label="Est. kcal for food 2"/);
   assert.match(html, /aria-label="Remove food 1"/);
-  assert.match(html, /Review changes/);
+  assert.match(html, /type="submit" form="meal-form"[^>]*>Review changes/);
   assert.doesNotMatch(html, /Save changes/);
   const deletion = render(Editor, { entry, zone, date: day, online: true, remove: true });
-  assert.match(deletion, /Delete meal\?.*Toast &amp; jam.*data-first="true".*Cancel.*Delete meal/);
+  assert.match(
+    deletion,
+    /Delete meal\?.*Toast &amp; jam.*data-first="true".*Cancel.*type="button"[^>]*disabled="">Delete meal/,
+  );
+  assert.doesNotMatch(deletion, /type="submit"/);
 });
 
 test("only complete adapter request fragments survive sign-in", () => {
@@ -192,10 +196,8 @@ test("consent names the unverified agent, the full code, local expiry and only t
     [...consent.matchAll(/<li>([^<]+)<\/li>/g)].map((m) => m[1]),
     ["Read your meal history", "Create meals you confirm in the agent", "Check whether a meal was saved"],
   );
-  assert.match(consent, /Cancel request.*Allow for 24 hours/);
-  assert.doesNotMatch(consent, /disabled=/);
-  for (const change of [{ now: expiry }, { online: false }]) {
-    const html = render(Consent, { ...props, ...change });
-    assert.match(html, /disabled="">Allow for 24 hours/);
-  }
+  assert.match(consent, /disabled="">Cancel request.*disabled="">Allow for 24 hours/);
+  assert.doesNotMatch(consent, /type="submit"|Request expired|Reconnect to respond/);
+  assert.match(render(Consent, { ...props, now: expiry }), /Request expired/);
+  assert.match(render(Consent, { ...props, online: false }), /Reconnect to respond/);
 });

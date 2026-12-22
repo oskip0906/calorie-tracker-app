@@ -66,7 +66,7 @@ The adapter defaults to `http://127.0.0.1:3000`. For a hosted app set `CALORIE_T
 5. If a response is lost, call `operation_status` with the draft ID as `operation_id` before retrying. An identical retry returns the original receipt, even after deletion.
 6. Use `get_day` or `get_history` with a local `date` in YYYY-MM-DD format. Pass `next_cursor` as `cursor` for more meals. Restart paging if the version changes.
 
-With form elicitation the person must accept the confirmation form. Set the client timeout longer than five minutes. A timeout or client cancellation while waiting saves nothing. Try the same draft again to confirm. Once a save starts, cancellation cannot stop it. Without elicitation the client is responsible for getting explicit human confirmation.
+With form elicitation the person must accept the confirmation form. Declining or closing the form discards the draft. Set the client timeout longer than five minutes. If the request times out or the client cancels while waiting for confirmation, nothing is saved and you can try the same draft again. Once a save starts, cancellation cannot stop it. Without elicitation the client is responsible for getting explicit human confirmation.
 
 In **Agents**, use **Revoke access** to disconnect one agent. Wait for confirmation. Work in progress may finish, and other grants and saved meals stay in place. If the result is uncertain, choose **Check agent access**. Signing out leaves existing grants active.
 
@@ -84,3 +84,5 @@ Use the server environment variables in [the example](.env.example). Never put t
 ## Run checks
 
 `npm test` checks types, builds the application and tests journal rendering, meal drafts, history, access and the API. It uses synthetic accounts, a local signing key, a loopback gateway and the MCP SDK over stdio. It does not connect to a hosted provider or database. Database locking, deployed routing and live provider settings need separate verification.
+
+With Chrome installed, run `npm run test:browser` to check double taps, keyboard focus, conflicting edits and deletes, agent permissions and theme startup. If `google-chrome` is unavailable on your path, set `CHROME_PATH` to the browser executable. The checks use a temporary profile and the local demo.
