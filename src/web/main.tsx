@@ -1,75 +1,102 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createClient, type User } from "@supabase/supabase-js";
+import { createClient, getSession, type Client, type Session } from "./api.js";
 import { Icon } from "./Icon.js";
-import { Heading, Notice, type Client } from "./ui.js";
+import { Heading, Notice } from "./ui.js";
 import { Start } from "./Access.js";
 import { Journal } from "./Journal.js";
 import "../styles/base.css";
 
-type Access = "loading" | "start" | "failed" | "incomplete" | { user: User; zone: string };
-function App({ db }: { db: Client }) {
+type Access = "loading" | "start" | "failed" | { db: Client; zone: string | null };
+
+function App() {
   const [access, setAccess] = useState<Access>("loading");
   const [lost, setLost] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const generation = useRef(0);
-  const identity = useRef<string | null>(null);
+  const active = useRef<Session | null>(null);
+  const expiry = useRef<number | undefined>(undefined);
+
+  const invalidate = useCallback(() => {
+    generation.current++;
+    active.current = null;
+    clearTimeout(expiry.current);
+    history.replaceState(null, "", "/");
+    setAccess("start");
+    setLost(true);
+  }, []);
+
   const check = useCallback(async () => {
     const version = ++generation.current;
+    active.current = null;
+    clearTimeout(expiry.current);
     setAccess("loading");
     try {
-      const { data, error } = await db.auth.getSession();
-      if (error) throw error;
+      const session = await getSession();
       if (version !== generation.current) return;
-      if (!data.session) {
+      if (!session) {
         setAccess("start");
         return;
       }
-      const user = await db.auth.getUser();
-      if (user.error || !user.data.user) throw Error();
-      const profile = await db.from("profiles").select("timezone").maybeSingle();
-      if (profile.error) throw Error();
+      const remaining = Date.parse(session.expires_at) - Date.now();
+      if (remaining <= 0) return invalidate();
+      active.current = session;
+      expiry.current = window.setTimeout(invalidate, remaining);
+      const db = createClient(session, () => version === generation.current, invalidate);
+      const profile = await db.rpc("profile_get", {});
       if (version !== generation.current) return;
-      identity.current = user.data.user.id;
-      setAccess(profile.data ? { user: user.data.user, zone: profile.data.timezone } : "incomplete");
+      if (profile.error) throw Error();
+      setAccess({ db, zone: profile.data.timezone });
       setLost(false);
     } catch {
-      if (version === generation.current) setAccess("failed");
+      if (version === generation.current) {
+        active.current = null;
+        setAccess("failed");
+      }
     }
-  }, [db]);
+  }, [invalidate]);
+
   useEffect(() => {
     void check();
-    let expiry: number | undefined;
-    const {
-      data: { subscription },
-    } = db.auth.onAuthStateChange((event, session) => {
-      clearTimeout(expiry);
-      if (event === "SIGNED_OUT") {
-        generation.current++;
-        identity.current = null;
-        setAccess("start");
-        setLost(true);
-        history.replaceState(null, "", "/");
-      } else if (session) {
-        if (identity.current && session.user.id !== identity.current) {
-          identity.current = null;
-          setAccess("loading");
-          setTimeout(() => void check());
-        }
-        if (session.expires_at)
-          expiry = window.setTimeout(() => void check(), Math.max(0, session.expires_at * 1000 - Date.now()));
-      }
-    });
-    const network = () => setOnline(navigator.onLine);
-    window.addEventListener("offline", network);
-    window.addEventListener("online", network);
-    return () => {
-      subscription.unsubscribe();
-      clearTimeout(expiry);
-      window.removeEventListener("online", network);
-      window.removeEventListener("offline", network);
+    const storage = (event: StorageEvent) => {
+      if (event.key === "calorie-logout") invalidate();
     };
-  }, [db, check]);
+    const network = () => setOnline(navigator.onLine);
+    // Keep in-progress edits on a tab switch. A new login in another tab
+    // has a different CSRF token, so an old editor cannot write to it.
+    async function verify() {
+      const current = active.current;
+      if (!current || document.hidden) return;
+      if (Date.parse(current.expires_at) <= Date.now()) return invalidate();
+      if (!navigator.onLine) return;
+      try {
+        const session = await getSession();
+        if (current === active.current && current.csrf !== session?.csrf) invalidate();
+      } catch {
+        // A network error alone does not establish session loss.
+      }
+    }
+    window.addEventListener("storage", storage);
+    window.addEventListener("online", network);
+    window.addEventListener("online", verify);
+    window.addEventListener("focus", verify);
+    window.addEventListener("offline", network);
+    window.addEventListener("pageshow", verify);
+    document.addEventListener("visibilitychange", verify);
+    return () => {
+      generation.current++;
+      active.current = null;
+      clearTimeout(expiry.current);
+      window.removeEventListener("storage", storage);
+      window.removeEventListener("online", network);
+      window.removeEventListener("online", verify);
+      window.removeEventListener("focus", verify);
+      window.removeEventListener("offline", network);
+      window.removeEventListener("pageshow", verify);
+      document.removeEventListener("visibilitychange", verify);
+    };
+  }, [check, invalidate]);
+
   return (
     <>
       <a
@@ -104,39 +131,20 @@ function App({ db }: { db: Client }) {
               Retry
             </button>
           </div>
-        ) : typeof access === "string" ? (
+        ) : access === "start" || !access.zone ? (
           <Start
-            key={access}
-            guest={access === "incomplete"}
+            key={access === "start" ? "login" : "setup"}
+            db={access === "start" ? null : access.db}
             lost={lost}
-            db={db}
             online={online}
-            refresh={() => void check()}
+            refresh={check}
           />
         ) : (
-          <Journal
-            key={access.user.id}
-            db={db}
-            user={access.user}
-            initialZone={access.zone}
-            online={online}
-            refreshAccess={() => void check()}
-          />
+          <Journal db={access.db} initialZone={access.zone} online={online} />
         )}
       </main>
     </>
   );
 }
 
-const root = createRoot(document.getElementById("root")!);
-try {
-  const { url, key } = await (await fetch("/api/config")).json();
-  root.render(<App db={createClient(url, key, { auth: { detectSessionInUrl: false } })} />);
-} catch {
-  root.render(
-    <main className="wrap">
-      <Heading>History unavailable</Heading>
-      <button onClick={() => location.reload()}>Retry</button>
-    </main>,
-  );
-}
+createRoot(document.getElementById("root")!).render(<App />);

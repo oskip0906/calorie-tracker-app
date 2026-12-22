@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import type { User } from "@supabase/supabase-js";
 import { timestamp } from "../shared/meal.js";
-import { Email } from "./Access.js";
-import { focus, Heading, Modal, Notice, validZone, warning, ZoneField, type Client } from "./ui.js";
+import { focus, Heading, Modal, Notice, validZone, ZoneField, type Client } from "./ui.js";
 
 type Grant = {
   request_code: string;
@@ -11,7 +9,7 @@ type Grant = {
   expires_at: string;
   revoked_at: string | null;
 };
-function ClientName({ grant }: { grant: Grant }) {
+function ClientName({ grant }: { grant: Pick<Grant, "client_name"> }) {
   return (
     <div>
       <h3>{grant.client_name}</h3>
@@ -21,41 +19,33 @@ function ClientName({ grant }: { grant: Grant }) {
 }
 export function Connections({
   db,
-  user,
   zone,
   online,
   code,
-  refresh,
   changeZone,
 }: {
   db: Client;
-  user: User;
   zone: string;
   online: boolean;
   code: string;
-  refresh: () => void;
   changeZone: (s: string) => void;
 }) {
-  const [link, setLink] = useState(false);
   const [confirm, setConfirm] = useState<"zone" | "leave" | Grant | null>(null);
   const [nextZone, setZone] = useState(zone);
   const [input, setInput] = useState(code);
-  const [pending, setPending] = useState<Grant>();
+  const [pending, setPending] = useState<Pick<Grant, "request_code" | "client_name" | "expires_at">>();
   const [grants, setGrants] = useState<Grant[]>([]);
   const [error, setError] = useState(""),
     [message, notify] = useState(""),
     [busy, setBusy] = useState("");
   const [now, setNow] = useState(Date.now());
   const list = useCallback(async () => {
-    const r = await db
-      .from("agent_grants")
-      .select("request_code,client_name,approved_at,expires_at,revoked_at")
-      .order("approved_at", { ascending: false });
+    const r = await db.rpc("grants_list", {});
     if (r.error) {
       setError("Could not check connection status.");
       return;
     }
-    setGrants(r.data);
+    setGrants(r.data.grants);
   }, [db]);
   useEffect(() => {
     if (online) void list();
@@ -76,7 +66,7 @@ export function Connections({
       setConfirm(null);
     }
   }
-  function request(decision: string, value: string) {
+  function request(decision: "review" | "approve" | "cancel", value: string) {
     void act(
       "Checking connection…",
       async () => {
@@ -112,13 +102,8 @@ export function Connections({
       void act(
         "Updating…",
         async () => {
-          const r = await db
-            .from("profiles")
-            .update({ timezone: nextZone })
-            .eq("user_id", user.id)
-            .select()
-            .single();
-          if (r.error) throw r.error;
+          const r = await db.rpc("profile_set", { timezone: nextZone });
+          if (r.error) throw Error();
           changeZone(nextZone);
           notify("Time zone updated.");
         },
@@ -128,8 +113,7 @@ export function Connections({
       void act(
         "Signing out…",
         async () => {
-          const { error } = await db.auth.signOut({ scope: "local" });
-          if (error) throw error;
+          await db.logout();
         },
         "Could not sign out. Please retry.",
       );
@@ -157,29 +141,6 @@ export function Connections({
       <div className="cols">
         <section className="card">
           <h2>Your account</h2>
-          {user.email_confirmed_at ? (
-            <>
-              <span className="chip ok">Email verified</span>
-              <p>{user.email}</p>
-              <small>Use the same email on your other devices.</small>
-            </>
-          ) : link ? (
-            <Email db={db} online={online} owner={user.id} cancel={() => setLink(false)} verified={refresh} />
-          ) : (
-            <>
-              <p>Guest history</p>
-              <button
-                disabled={locked}
-                className="primary"
-                onClick={() => {
-                  setLink(true);
-                  focus("email");
-                }}
-              >
-                Link email
-              </button>
-            </>
-          )}
           <div className="line">
             <ZoneField value={nextZone} change={setZone} />
           </div>
@@ -291,7 +252,7 @@ export function Connections({
           {confirm === "zone" ? (
             <p>Use {nextZone} on all devices. Entries may move to a different day.</p>
           ) : confirm === "leave" ? (
-            <p>{user.email_confirmed_at ? "Use your email to open this history again." : warning}</p>
+            <p>Sign in again to open your history.</p>
           ) : (
             <>
               <ClientName grant={confirm} />

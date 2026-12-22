@@ -1,9 +1,8 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { estimate, timestamp, total, type Meal } from "../shared/meal.js";
 import { Icon } from "./Icon.js";
-import type { SupabaseClient } from "@supabase/supabase-js";
+export type { Client } from "./api.js";
 
-export type Client = SupabaseClient;
 export function focus(id: string) {
   requestAnimationFrame(() => document.getElementById(id)?.focus());
 }
@@ -139,5 +138,3 @@ export function validZone(zone: string) {
     return false;
   }
 }
-export const warning =
-  "Until you link an email, signing out or clearing browser data may permanently lock you out of this history.";

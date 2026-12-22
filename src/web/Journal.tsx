@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { User } from "@supabase/supabase-js";
 import { estimate, local, timestamp, type Entry, type Period } from "../shared/meal.js";
 import { Connections } from "./Connections.js";
 const Editor = lazy(() => import("./Editor.js").then(({ Editor }) => ({ default: Editor })));
@@ -11,7 +10,7 @@ const views = ["Today", "History", "Connections"] as const;
 type View = (typeof views)[number];
 type Route = { view: View; day: string; code: string };
 function initial(zone: string): Route {
-  const [, code] = location.hash.split("/");
+  const code = /^#connections\/([A-F0-9]{12})$/.exec(location.hash)?.[1];
   return {
     view: views.find((v) => location.hash.toLowerCase().startsWith("#" + v.toLowerCase())) ?? "Today",
     day: history.state?.day ?? local(new Date().toISOString(), zone).date,
@@ -98,19 +97,7 @@ function Table({ data, choose }: { data: Period; choose: (day: string) => void }
     </div>
   );
 }
-export function Journal({
-  db,
-  user,
-  initialZone,
-  online,
-  refreshAccess,
-}: {
-  db: Client;
-  user: User;
-  initialZone: string;
-  online: boolean;
-  refreshAccess: () => void;
-}) {
+export function Journal({ db, initialZone, online }: { db: Client; initialZone: string; online: boolean }) {
   const [zone, setZone] = useState(initialZone);
   const [route, setRoute] = useState(() => initial(zone)),
     { day, view, code } = route;
@@ -150,12 +137,8 @@ export function Journal({
             cursor_time: last?.occurred_at ?? null,
           });
           if (seq !== request.current) return;
-          if (r.status === 401) {
-            refreshAccess();
-            return;
-          }
           if (r.error || !r.data) throw Error();
-          const result = r.data as Period;
+          const result = r.data;
           if (rows && result.version !== rows.version) {
             notify("Entries changed. Refreshing the selection.");
             void load();
@@ -295,15 +278,7 @@ export function Journal({
           nav.current,
         )}
       {view === "Connections" ? (
-        <Connections
-          db={db}
-          user={user}
-          zone={zone}
-          changeZone={setZone}
-          refresh={refreshAccess}
-          online={online}
-          code={code}
-        />
+        <Connections db={db} zone={zone} changeZone={setZone} online={online} code={code} />
       ) : (
         <>
           <Heading

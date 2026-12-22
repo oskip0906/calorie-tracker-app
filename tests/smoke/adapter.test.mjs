@@ -7,10 +7,22 @@ import { execFileSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { account, meal, ok } from "./helpers.mjs";
+import { fixture } from "../helpers.mjs";
+
+const meal = {
+  label: "Lunch",
+  occurred_at: "2026-03-08T12:30:00-04:00",
+  notes: "Synthetic",
+  items: [
+    { food: "Soup", portion: "1 bowl", kcal: 90.125 },
+    { food: "Bread", portion: "1 slice", kcal: 30.375 },
+  ],
+};
 
 test("stdio pairing, correction, consent, retry, restart and revocation", async (t) => {
-  const db = await account();
+  const { origin, signIn } = await fixture(t);
+  const browser = await signIn("alice");
+  await browser("profile_set", { timezone: "America/Toronto" });
   const dir = await mkdtemp(join(tmpdir(), "meal-test-"));
   const file = join(dir, "agent.json");
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -33,8 +45,7 @@ test("stdio pairing, correction, consent, retry, restart and revocation", async 
         args: [resolve("dist/mcp/main.js")],
         env: {
           CALORIE_TRACKER_AGENT_FILE: file,
-          SUPABASE_URL: process.env.SUPABASE_URL,
-          SUPABASE_PUBLISHABLE_KEY: process.env.SUPABASE_PUBLISHABLE_KEY,
+          CALORIE_TRACKER_URL: origin,
         },
       }),
     );
@@ -51,13 +62,16 @@ test("stdio pairing, correction, consent, retry, restart and revocation", async 
   const request = await tool("connect", { client_name: "Test" });
   assert.ok(!("token" in request));
   if (process.platform === "win32") {
-    const acl = execFileSync(join(process.env.SystemRoot, "System32", "icacls.exe"), [file], { encoding: "utf8" });
+    const acl = execFileSync(join(process.env.SystemRoot, "System32", "icacls.exe"), [file], {
+      encoding: "utf8",
+    });
     assert.ok(!acl.includes("(I)") && acl.includes("(F)"));
   } else assert.equal((await stat(file)).mode & 0o777, 0o600);
   const code = request.request_code;
+  assert.equal(request.link, origin + "/#connections/" + code);
   assert.equal((await tool("connection_status")).status, "pending");
   await tool("preview_meal", meal, true);
-  await ok(db.rpc("connection_request", { code, decision: "approve" }));
+  await browser("connection_request", { code, decision: "approve" });
   assert.equal((await tool("connection_status")).timezone, "America/Toronto");
   await tool("preview_meal", { ...meal, photo: "x" }, true);
   const first = await tool("preview_meal", meal);
@@ -67,7 +81,11 @@ test("stdio pairing, correction, consent, retry, restart and revocation", async 
   const second = await tool("preview_meal", revised);
   await tool("save_meal", { draft_id: first.draft_id }, true);
   await tool("save_meal", { draft_id: second.draft_id });
-  assert.equal((await ok(db.from("meals").select())).length, 0);
+  assert.equal(
+    (await browser("history", { ending: "2026-03-08", week: false, cursor_time: null, cursor_id: null }))
+      .meals.length,
+    0,
+  );
   approve = true;
   const { draft_id } = await tool("preview_meal", revised);
   const receipt = await tool("save_meal", { draft_id });
@@ -85,6 +103,6 @@ test("stdio pairing, correction, consent, retry, restart and revocation", async 
   }
   const third = await tool("preview_meal", meal);
   assert.equal((await tool("save_meal", { draft_id: third.draft_id })).status, "saved");
-  await ok(db.rpc("revoke_access", { code }));
+  await browser("revoke_access", { code });
   await tool("connection_status", {}, true);
 });

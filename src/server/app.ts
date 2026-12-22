@@ -1,26 +1,66 @@
-import express from "express";
-import { fileURLToPath } from "node:url";
-import { config } from "../shared/local.js";
+import express, { type ErrorRequestHandler } from "express";
+import { installAuth } from "./auth.js";
+import type { Settings } from "./config.js";
+import { createGatewayClient } from "./gateway.js";
+import { inputLimit } from "../shared/http.js";
 
-export const app = express();
-const settings = config();
-app.disable("x-powered-by");
-app.use((_req, res, next) => {
-  res.set({
-    "Content-Security-Policy": `default-src 'self'; connect-src 'self' ${settings.url}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
-    "Referrer-Policy": "no-referrer",
-    "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "no-store",
+export function createApp(settings: Settings, staticRoot?: string) {
+  const app = express();
+  const host = new URL(settings.APP_ORIGIN).host;
+  const gateway = createGatewayClient(settings);
+  app.disable("x-powered-by");
+  app.disable("etag");
+  app.enable("case sensitive routing");
+  app.use((req, res, next) => {
+    res.set({
+      "Content-Security-Policy":
+        "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+    });
+    if (
+      req.headers.host !== host ||
+      req.headers.authorization ||
+      (req.method === "POST" && !req.is("application/json"))
+    ) {
+      res.status(400).json({ error: "invalid" });
+      return;
+    }
+    next();
   });
-  next();
-});
-app.get("/api/health", (_req, res) => {
-  res.json({ ok: true });
-});
-app.get("/api/config", (_req, res) => {
-  res.json(settings);
-});
-app.use(express.static(fileURLToPath(new URL("../web/", import.meta.url))));
-app.use((_req, res) => {
-  res.status(404).json({ error: "not_found" });
-});
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true });
+  });
+  app.use("/api", express.json({ limit: inputLimit, inflate: false }));
+  installAuth(app, settings);
+  app.post("/api/browser/:name", async (req, res) => {
+    const result = await gateway(req.params.name, req.body, { idToken: res.locals.idToken });
+    res.status(result.status).json(result.body);
+  });
+  app.post("/api/agent/:name", async (req, res) => {
+    const agentToken = req.get("X-Agent-Token") ?? "";
+    if (
+      req.headers.origin ||
+      req.headers.cookie ||
+      req.get("Sec-Fetch-Site") ||
+      !/^[a-f0-9]{64}$/.test(agentToken)
+    ) {
+      res.status(401).json({ error: "unauthorized" });
+      return;
+    }
+    const result = await gateway(req.params.name, req.body, { agentToken });
+    res.status(result.status).json(result.body);
+  });
+  if (staticRoot) app.use(express.static(staticRoot));
+  app.use((_req, res) => {
+    res.status(404).json({ error: "not_found" });
+  });
+  const fail: ErrorRequestHandler = (error, _req, res, _next) => {
+    if (error.status === 413) res.status(413).json({ error: "too_large" });
+    else if (error.status >= 400 && error.status < 500) res.status(400).json({ error: "invalid" });
+    else res.status(500).json({ error: "unavailable" });
+  };
+  app.use(fail);
+  return app;
+}
