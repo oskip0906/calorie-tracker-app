@@ -449,7 +449,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
             {data && (
               <div className="layout">
                 <Summary data={data} day={day} week={week} open={open} history={() => go("history")}>
-                  {!week && goal !== undefined && (
+                  {!week && (
                     <DailyGoal
                       goal={goal}
                       total={data.total_kcal}

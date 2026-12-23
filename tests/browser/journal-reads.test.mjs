@@ -4,7 +4,7 @@ import { createGateway } from "../../scripts/gateway.mjs";
 import { fixture } from "../helpers.mjs";
 import { chrome } from "./chrome.mjs";
 
-async function openJournal(t, source = "") {
+async function openJournal(t, source = "", prepare) {
   let reads = 0;
   const { origin, signIn } = await fixture(t, {
     gateway(config) {
@@ -18,6 +18,7 @@ async function openJournal(t, source = "") {
   const db = await signIn();
   await db("profile_set", { timezone: "UTC" });
   const page = await chrome(t);
+  await prepare?.(page, db);
   for (const pair of db.headers.Cookie.split("; ")) {
     const [name, value] = pair.split("=");
     await page.send("Network.setCookie", { url: origin, name, value, httpOnly: true });
@@ -70,24 +71,47 @@ test("revisiting the day and week reuses recent reads and keeps the original pol
   assert.equal(reads() - before, 6);
 });
 
-test("meal controls are ready while the goal request is outstanding", async (t) => {
-  const { run, until } = await openJournal(
-    t,
-    `
-    const original = window.fetch;
-    window.fetch = async (...args) => {
-      const response = await original(...args);
-      if (args[0].endsWith("/goal_get")) await new Promise(resolve => window.release = resolve);
-      return response;
-    };
-  `,
-  );
-  // Previously this could only render after releasing the slower request.
-  await until("window.release && document.querySelector('#add:enabled')");
-  assert.equal(await run("document.body.innerText.includes('Daily goal unavailable')"), false);
-  await run("window.release()");
-  await until(ready);
-});
+const holdGoal = `
+  const original = window.fetch;
+  window.fetch = async (...args) => {
+    const response = await original(...args);
+    if (args[0].endsWith("/goal_get")) await new Promise(resolve => window.release = resolve);
+    return response;
+  };
+`;
+
+for (const [state, kcal, expected] of [
+  ["set", 2200, "2,100 kcal left"],
+  ["unset", null, "Set a goal to see"],
+  ["warning", 200, "50% of daily goal reached"],
+]) {
+  test(`mobile meal controls stay usable and stationary while the goal loads (${state})`, async (t) => {
+    const { run, until } = await openJournal(t, holdGoal, async (page, db) => {
+      await page.size(375, 812);
+      if (kcal) await db("goal_set", { kcal, version: null });
+      await db("meal_create", {
+        meal: {
+          label: "Lunch",
+          occurred_at: new Date().toISOString(),
+          notes: "",
+          items: [{ food: "Soup", portion: "bowl", kcal: 100 }],
+        },
+      });
+    });
+    const positions = () =>
+      run(`["#add:enabled", ".meal summary", ".meal footer button:enabled"]
+        .map(selector => document.querySelector(selector).getBoundingClientRect().top)`);
+    await until("window.release && document.querySelector('#add:enabled')");
+    assert.equal(await run("document.body.innerText.includes('Daily goal unavailable')"), false);
+    const before = await positions();
+    assert.ok(before[0] > 0 && before[0] < 812);
+    await run("window.release()");
+    await until(ready);
+    assert.ok(await run(`document.querySelector('.goal').innerText.includes('${expected}')`));
+    assert.deepEqual(await positions(), before);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
+  });
+}
 
 test("manual refresh supersedes a slow foreground check, including on the next visit", async (t) => {
   const { db, run, until } = await openJournal(t);
