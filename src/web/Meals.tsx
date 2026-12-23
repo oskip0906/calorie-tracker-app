@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { local, type Period, type Entry } from "../shared/meal.js";
 import { mealCount, shift, today } from "./history.js";
 import { Icon } from "./Icon.js";
@@ -111,7 +111,9 @@ export function Summary({
   week,
   open,
   history,
+  children,
 }: {
+  children?: ReactNode;
   data: Period;
   day: string;
   week: boolean;
@@ -153,6 +155,7 @@ export function Summary({
           </button>
         </div>
       </div>
+      {children}
       <div className="local">
         <Icon name="clock" /> {data.timezone}
         {day !== current && (

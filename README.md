@@ -39,6 +39,16 @@ A meal has 1–50 foods. Meal names, foods and portions allow 1–200 characters
 
 If a save or edit is refused (HTTP 429), the app may be busy or a meal, edit or storage limit may apply. The response doesn’t say which limit applies. Keep the editor open to retain your draft. You can review it, choose **Back to edit** or try saving again later. The app won’t retry automatically.
 
+## Set a daily goal
+
+Choose **Set goal** in **Journal** and enter a whole number from 1 to 999,999,999 kcal. **Edit** changes it for every date. **Clear goal** removes it without changing your meals.
+
+The optional goal shares your journal quota. It occupies one record while set, and creating it counts toward the daily creation limit. Editing updates that record. Clearing it frees the record, but setting a new goal counts as another creation.
+
+Progress uses the full selected day in your journal time zone. Today starts over at local midnight. The journal shows kcal left or over and a single message for the highest milestone reached (50%, 75%, 90%, reached or exceeded). Seven-day history has no goal warnings.
+
+Connected agents can read your goal and progress with your meal history. Only you can set, edit or clear the goal. MCP returns progress and the highest applicable warning in `daily_goal` on `get_day` and successful `save_meal` calls. A saved meal uses its own local date. Agents can share these updates in chat when you use those tools. The tracker sends no background notifications. If progress is unavailable after a successful save, ask for the day again. The meal is already saved.
+
 ## Read your journal
 
 **Journal** shows the newest meal first. The ≈ symbol marks an estimate. Each total uses the stored decimals and rounds once for display, so rounded items may not add up to the displayed total. **History** shows seven local dates ending on your selected day. Use the arrows to move one week or open a date in the table. **No entries** means nothing was recorded. A recorded zero appears as 0. Totals include meals beyond **Load more**.

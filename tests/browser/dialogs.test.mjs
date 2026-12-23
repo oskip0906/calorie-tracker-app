@@ -177,6 +177,77 @@ test("limited time zone writes are distinct from failed verification", async (t)
   assert.deepEqual(calls, ["profile_set", "profile_set", "profile_get"]);
 });
 
+test("mobile daily goal validates, edits, syncs without meal changes and clears", async (t) => {
+  const { db, run, until, fill, point, click } = await journal(t, 390, true);
+  const goal = "document.querySelector('.goal')";
+  const edit = async () => {
+    await run("document.querySelector('#daily-goal').click()");
+    await until("document.activeElement.id === 'goal-kcal'");
+    assert.match(
+      await run("document.querySelector('#goal-help').innerText"),
+      /Connected agents can read your goal and progress but can’t change your goal/,
+    );
+  };
+  await edit();
+  for (const value of ["0", "1.5", "-1", "1e3"]) {
+    await fill("goal-kcal", value);
+    await click(await point("Save goal"));
+    await until("document.querySelector('#goal-error')");
+  }
+  await fill("goal-kcal", "720");
+  await click(await point("Save goal"));
+  await until(goal + "?.textContent.includes('50% of daily goal reached')");
+  assert.equal(await run("document.querySelector('progress').position"), 0.5);
+  assert.ok(await run(goal + ".textContent.includes('360 kcal left')"));
+  await edit();
+  await fill("goal-kcal", "300");
+  await click(await point("Save goal"));
+  await until(goal + "?.textContent.includes('60 kcal over')");
+  const saved = await db("goal_get");
+  assert.equal(saved.kcal, 300);
+  await db("goal_set", { ...saved, kcal: 400 });
+  await run("window.dispatchEvent(new Event('focus'))");
+  await until(goal + "?.textContent.includes('90% of daily goal reached')");
+  assert.equal(await run("document.querySelectorAll('.goal-warning').length"), 1);
+  assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
+  await run("document.querySelector('#nav-history').click()");
+  await until("document.querySelector('table')");
+  assert.equal(await run(goal), null);
+  await run("document.querySelector('#nav-journal').click()");
+  await until("document.querySelector('#daily-goal:enabled')");
+  await edit();
+  await run("document.querySelector('dialog .danger-ink').click()");
+  await click(await point("Clear goal"));
+  await until("document.querySelector('[aria-label=\"Set daily goal\"]')");
+  assert.equal((await db("goal_get")).kcal, null);
+  assert.equal(await run("document.querySelectorAll('summary').length"), 1);
+});
+
+test("an open journal rolls over at local midnight, preserving the goal", async (t) => {
+  const { origin, signIn } = await fixture(t);
+  const db = await signIn();
+  await db("profile_set", { timezone: "America/Toronto" });
+  await db("goal_set", { version: null, kcal: 360 });
+  await db("meal_create", { meal: { ...meal, occurred_at: "2026-03-09T03:00Z" } });
+  const { run, until, send } = await visit(t, 1280, origin, db);
+  await until("document.querySelector('#daily-goal:enabled')");
+  // Advance the journal's wall clock only. Session and grant lifetimes use Date.now().
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `
+    const offset = Date.parse("2026-03-09T03:59:58.500Z") - Date.now();
+    window.Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [Date.now() + offset])); }
+    };`,
+  });
+  await send("Page.reload");
+  await until("document.querySelector('.goal-warning')?.textContent === 'Daily goal reached'");
+  await until("document.querySelector('.goal')?.textContent.includes('360 kcal left')");
+  assert.equal(await run("document.querySelector('.goal-warning')"), null);
+  assert.equal(await run("document.querySelector('progress').value"), 0);
+  assert.equal(await run("history.state.day"), "2026-03-09");
+});
+
 test("choosing the displayed date reloads newly saved meals", async (t) => {
   const { db, run, until } = await journal(t, 1280);
   await db("meal_create", { meal });

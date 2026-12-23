@@ -4,9 +4,11 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@model
 import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
 import type { createGatewayClient } from "../server/gateway.js";
-import { agent } from "../shared/operations.js";
+import { journalAdapter, reserved } from "../server/journal.js";
+import { agent, browser } from "../shared/operations.js";
+import { dailyProgress } from "../shared/goal.js";
 import { instant, mealSchema } from "../shared/validation.js";
-import { estimate, timestamp, total, type Meal, type Period } from "../shared/meal.js";
+import { estimate, local, timestamp, total, type Meal, type Period } from "../shared/meal.js";
 
 const query = z.strictObject({
   date: z.iso.date(),
@@ -20,14 +22,17 @@ const tools = {
     mealSchema,
   ],
   save_meal: [
-    "Only after explicit human confirmation of the complete preview, save the latest exact draft with confirmed=true within five minutes. If uncertain check operation_status before retrying the same draft.",
+    "Only after explicit human confirmation of the complete preview, save the latest exact draft with confirmed=true within five minutes. Convey daily_goal progress and its warning if present. If uncertain check operation_status before retrying the same draft.",
     z.strictObject({ draft_id: z.string().min(1).max(maxDraft), confirmed: z.literal(true) }),
   ],
   operation_status: [
     "Check the original operation ID. A past receipt does not restore a deleted entry.",
     z.strictObject({ operation_id: z.uuid() }),
   ],
-  get_day: ["Read one local date. Pass next_cursor for another page.", query],
+  get_day: [
+    "Read one local date. Convey daily_goal progress and its warning if present. Pass next_cursor for another page.",
+    query,
+  ],
   get_history: ["Read seven local days ending on date. Pass next_cursor for another page.", query],
 } as const;
 function result(value: unknown, isError = false) {
@@ -46,16 +51,17 @@ function summary(meal: Meal, zone: string) {
 }
 
 export function createMealServer(
-  gateway: ReturnType<typeof createGatewayClient>,
+  rawGateway: ReturnType<typeof createGatewayClient>,
   agentToken: string,
   status: { timezone: string; expires_at: string | null; status: "connected" },
 ) {
+  const gateway = journalAdapter(rawGateway);
   const server = new Server(
     { name: "calorie-tracker", version: "1.0.0" },
     {
       capabilities: { tools: {} },
       instructions:
-        "Use connection_status for the journal time zone. Keep photos in chat. Show the complete preview and ask the person to confirm before calling save_meal. Never show draft IDs to the person.",
+        "Use connection_status for the journal time zone. Keep photos in chat. Show the complete preview and ask the person to confirm before calling save_meal. Never show draft IDs to the person. After save_meal or get_day, briefly report daily_goal for its local date, including kcal left or over and only the returned warning. If unavailable, say so. Do not give nutrition advice or promise proactive notifications.",
     },
   );
   const key = createHash("sha256").update("calorie-tracker:mcp:draft:v1\0").update(agentToken).digest();
@@ -81,6 +87,28 @@ export function createMealServer(
     if ("operation_id" in data && (!("operation_id" in args) || data.operation_id !== args.operation_id))
       throw Error();
     return data as z.output<(typeof agent)[K]["output"]>;
+  }
+  async function progress(date: string, period?: Period) {
+    try {
+      const reply = await gateway("goal_get", {}, { agentToken });
+      if (reply.status !== 200) throw Error();
+      const { kcal } = browser.goal_get.output.parse(reply.body);
+      if (kcal === null) return {};
+      const data =
+        period ??
+        (await call("agent_history", {
+          ending: date,
+          week: false,
+          cursor_time: null,
+          cursor_id: null,
+        }));
+      if (data.days.length !== 1 || data.days[0]?.day !== date || data.timezone !== status.timezone)
+        throw Error();
+      return { daily_goal: { date, timezone: data.timezone, ...dailyProgress(kcal, data.total_kcal) } };
+    } catch {
+      // A separate read can fail even after the gateway confirmed a save.
+      return { daily_goal: { date, status: "unavailable" } };
+    }
   }
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: Object.entries(tools).map(([name, [description, schema]]) => ({
@@ -116,12 +144,14 @@ export function createMealServer(
         const last = data.meals.at(-1);
         return result({
           ...data,
+          ...(name === "get_day" ? await progress(date, data) : {}),
           estimates: "All kcal values are approximate. Round only for display.",
           next_cursor: last && data.has_more ? { occurred_at: last.occurred_at, id: last.id } : null,
         });
       }
       if (name === "preview_meal") {
         const meal = mealSchema.parse(parsed.data);
+        if (reserved(meal)) return result("Choose another meal name.", true);
         const operation_id = randomUUID();
         const draft_id = await new SignJWT({ meal, operation_id, timezone: status.timezone })
           .setProtectedHeader({ alg: "HS256", typ: "JWT" })
@@ -153,13 +183,10 @@ export function createMealServer(
       } catch {
         return result("Invalid or expired draft. Preview this meal again.", true);
       }
+      if (reserved(draft.meal)) return result("Choose another meal name.", true);
+      let receipt;
       try {
-        const receipt = await call("agent_save", { operation_id: draft.operation_id, meal: draft.meal });
-        return result({
-          ...receipt,
-          preview: summary(draft.meal, draft.timezone),
-          message: "Saved. The journal updates automatically.",
-        });
+        receipt = await call("agent_save", { operation_id: draft.operation_id, meal: draft.meal });
       } catch (error) {
         if (error instanceof Rejected) throw error;
         return result(
@@ -173,6 +200,12 @@ export function createMealServer(
           true,
         );
       }
+      return result({
+        ...receipt,
+        preview: summary(draft.meal, draft.timezone),
+        message: "Saved. The journal updates automatically.",
+        ...(await progress(local(draft.meal.occurred_at, status.timezone).date)),
+      });
     } catch (error) {
       return result(
         error instanceof Rejected ? error.message : "Unavailable. Check the connection and try again.",

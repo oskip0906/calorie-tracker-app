@@ -87,7 +87,7 @@ export function Consent({
       {ongoing && <p>Access renews automatically and lasts until you revoke it.</p>}
       <h3>{ongoing ? "This agent can" : "For the next 24 hours, this agent can"}</h3>
       <ul className="steps">
-        <li>Read your meal history</li>
+        <li>Read your meal history and daily goal, if set</li>
         <li>Create meals you confirm in the agent</li>
         <li>Check whether a meal was saved</li>
       </ul>

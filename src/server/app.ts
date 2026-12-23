@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler, type Express, type RequestHandler } 
 import { createAuth } from "./auth.js";
 import type { Settings } from "./config.js";
 import { createGatewayClient } from "./gateway.js";
+import { journalAdapter } from "./journal.js";
 import { createOAuth } from "./oauth.js";
 import { createMealServer } from "../mcp/main.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -18,7 +19,7 @@ function createRuntime(settings: Settings) {
   return {
     host: new URL(settings.APP_ORIGIN).host,
     gateway,
-    oauth: createOAuth(settings, gateway),
+    oauth: createOAuth(settings, journalAdapter(gateway)),
     auth: createAuth(settings),
   };
 }
@@ -73,7 +74,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
       if (idToken) {
         // Only repeat known reads. Leave every mutation unconfirmed for the
         // caller to reconcile, even when the session has recovered.
-        if (!["profile_get", "meal_get", "history", "grants_list"].includes(name)) {
+        if (!["profile_get", "meal_get", "goal_get", "history", "grants_list"].includes(name)) {
           res.status(502).json({ error: "unavailable" });
           return;
         }
