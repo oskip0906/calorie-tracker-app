@@ -437,9 +437,18 @@ main.wrap {
   width: 16px;
   height: 16px;
 }
-.panel.goal {
+.goal {
   margin-top: 14px;
+}
+.panel.goal {
   padding: 17px 21px;
+}
+.goal .skeleton {
+  height: 12px;
+  margin-top: 16px;
+}
+.goal-hint {
+  display: none;
 }
 .goal progress {
   display: block;
@@ -984,6 +993,27 @@ label {
   }
   .layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* In one column the goal sits above the meal controls. Keep their
+     position stable as it loads, but allow enlarged text to grow. */
+  .goal {
+    min-height: 9rem;
+    align-content: center;
+  }
+  .goal-hint {
+    display: block;
+    margin-top: 12px;
+  }
+  .panel.goal:has(.goal-warning) {
+    padding-block: 10px;
+  }
+  .goal:has(.goal-warning) progress {
+    height: 8px;
+    margin: 8px 0 4px;
+  }
+  .goal-warning {
+    margin-top: 4px;
+    padding: 2px 8px;
   }
   .brand {
     font-size: 1.3125rem;
