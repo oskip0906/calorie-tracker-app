@@ -41,11 +41,13 @@ If a save or edit is refused (HTTP 429), the app may be busy or a meal, edit or 
 
 ## Set a daily goal
 
-Choose **Set goal** in **Journal** and enter a whole number from 1 to 999,999,999 kcal. **Edit** changes it for every date. **Clear goal** removes it without changing your meals. The goal is optional and uses one journal record, subject to the same storage and write limits as meals.
+Choose **Set goal** in **Journal** and enter a whole number from 1 to 999,999,999 kcal. **Edit** changes it for every date. **Clear goal** removes it without changing your meals.
+
+The optional goal shares your journal quota. It occupies one record while set, and creating it counts toward the daily creation limit. Editing updates that record. Clearing it frees the record, but setting a new goal counts as another creation.
 
 Progress uses the full selected day in your journal time zone. Today starts over at local midnight. The journal shows kcal left or over and a single message for the highest milestone reached (50%, 75%, 90%, reached or exceeded). Seven-day history has no goal warnings.
 
-Connected agents can report this progress when reading a day or saving a confirmed meal. A saved meal uses its own local date. If progress is unavailable after a successful save, ask for the day again. The meal is already saved.
+Connected agents can read your goal and progress with your meal history. Only you can set, edit or clear the goal. MCP returns progress and the highest applicable warning in `daily_goal` on `get_day` and successful `save_meal` calls. A saved meal uses its own local date. Agents can share these updates in chat when you use those tools. The tracker sends no background notifications. If progress is unavailable after a successful save, ask for the day again. The meal is already saved.
 
 ## Read your journal
 

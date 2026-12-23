@@ -183,6 +183,10 @@ test("mobile daily goal validates, edits, syncs without meal changes and clears"
   const edit = async () => {
     await run("document.querySelector('#daily-goal').click()");
     await until("document.activeElement.id === 'goal-kcal'");
+    assert.match(
+      await run("document.querySelector('#goal-help').innerText"),
+      /Connected agents can read your goal and progress but can’t change your goal/,
+    );
   };
   await edit();
   for (const value of ["0", "1.5", "-1", "1e3"]) {

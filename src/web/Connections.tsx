@@ -81,7 +81,7 @@ export function Consent({
       <hr className="rule" />
       <h3>For the next 24 hours, this agent can</h3>
       <ul className="steps">
-        <li>Read your meal history</li>
+        <li>Read your meal history and daily goal, if set</li>
         <li>Create meals you confirm in the agent</li>
         <li>Check whether a meal was saved</li>
       </ul>

@@ -222,7 +222,11 @@ test("consent names the unverified agent, the destination, local expiry and only
   assert.match(consent, /Nov 1, 2026 · 01:30:00 America\/Toronto \(UTC-05:00\)/);
   assert.deepEqual(
     [...consent.matchAll(/<li>([^<]+)<\/li>/g)].map((m) => m[1]),
-    ["Read your meal history", "Create meals you confirm in the agent", "Check whether a meal was saved"],
+    [
+      "Read your meal history and daily goal, if set",
+      "Create meals you confirm in the agent",
+      "Check whether a meal was saved",
+    ],
   );
   assert.match(consent, /disabled="">Cancel request.*disabled="">Allow for 24 hours/);
   assert.match(render(Consent, { ...props, busy: "cancel" }), /Canceling….*Allow for 24 hours/);

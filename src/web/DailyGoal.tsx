@@ -170,7 +170,7 @@ export function GoalEditor({
           </label>
           <p id="goal-help" className="small">
             Use a positive whole number. This goal applies to every day. Progress resets at midnight in your
-            journal time zone.
+            journal time zone. Connected agents can read your goal and progress but can’t change your goal.
           </p>
         </form>
       )}
