@@ -5,6 +5,14 @@ export function today(zone: string) {
   return local(new Date().toISOString(), zone).date;
 }
 
+// Recheck the offset at least hourly across clock changes. The next wall
+// midnight may not exist, or may occur twice.
+export function nextDayCheck(zone: string, now = new Date()) {
+  const { date, offset } = local(now.toISOString(), zone);
+  const midnight = Date.parse(shift(date, 1) + "T00:00:00" + offset);
+  return Math.min(3600000, midnight - now.getTime());
+}
+
 // Move the calendar date, independent of the length of either local day.
 export function shift(day: string, days: number) {
   const date = new Date(day + "T12:00Z");

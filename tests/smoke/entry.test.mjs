@@ -72,8 +72,12 @@ test("the built privacy notice shares the journal stylesheet and only loads the 
   assert.ok(privacy.includes(stylesheet));
   assert.deepEqual(privacy.match(/<script\b[^>]*>/g), ['<script src="/theme.js">']);
   assert.match(privacy, /<h1>Privacy in Calorie Tracker<\/h1>/);
+  assert.match(privacy.replace(/\s+/g, " "), /Agents you approve can read your goal and daily progress/);
+  assert.match(privacy, /<strong>Clear goal<\/strong>/);
   assert.match(privacy, /<code>openid<\/code>/);
-  assert.match(privacy, /up to 24 hours/);
+  assert.match(privacy, /access renews automatically until you revoke it/);
+  assert.match(privacy, /time-limited approvals keep their original end dates/);
+  assert.match(privacy, /stops renewal and removes the agent from the list/);
   assert.match(privacy, /a record of the save remains without the meal details/);
   assert.match(privacy, /href="\/">Back to Calorie Tracker<\/a>/);
 });

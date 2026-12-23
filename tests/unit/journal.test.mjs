@@ -208,6 +208,7 @@ test("authorization ticket is saved and removed from the fragment", () => {
 
 test("consent names the unverified agent, the destination, local expiry and only the three permitted actions", () => {
   const pending = {
+    ongoing: false,
     client_name: "<b>Client</b>",
     redirect_uri: "https://agent.example/callback?x=1&y=2",
     expires_at: "2026-11-01T06:30:00Z",
@@ -222,7 +223,11 @@ test("consent names the unverified agent, the destination, local expiry and only
   assert.match(consent, /Nov 1, 2026 · 01:30:00 America\/Toronto \(UTC-05:00\)/);
   assert.deepEqual(
     [...consent.matchAll(/<li>([^<]+)<\/li>/g)].map((m) => m[1]),
-    ["Read your meal history", "Create meals you confirm in the agent", "Check whether a meal was saved"],
+    [
+      "Read your meal history and daily goal, if set",
+      "Create meals you confirm in the agent",
+      "Check whether a meal was saved",
+    ],
   );
   assert.match(consent, /disabled="">Cancel request.*disabled="">Allow for 24 hours/);
   assert.match(render(Consent, { ...props, busy: "cancel" }), /Canceling….*Allow for 24 hours/);
@@ -230,4 +235,9 @@ test("consent names the unverified agent, the destination, local expiry and only
   assert.doesNotMatch(consent, /type="submit"|Request expired|Reconnect to respond/);
   assert.match(render(Consent, { ...props, now: expiry }), /Request expired/);
   assert.match(render(Consent, { ...props, online: false }), /Reconnect to respond/);
+  const ongoing = { ...props, pending: { ...pending, ongoing: true } };
+  assert.match(render(Consent, ongoing), /Allow until revoked/);
+  assert.match(render(Consent, ongoing), /Access renews automatically and lasts until you revoke it/);
+  assert.doesNotMatch(render(Consent, ongoing), /For the next 24 hours|Allow for 24 hours/);
+  assert.match(render(Consent, { ...ongoing, busy: "approve_ongoing" }), /Connecting…/);
 });

@@ -177,6 +177,77 @@ test("limited time zone writes are distinct from failed verification", async (t)
   assert.deepEqual(calls, ["profile_set", "profile_set", "profile_get"]);
 });
 
+test("mobile daily goal validates, edits, syncs without meal changes and clears", async (t) => {
+  const { db, run, until, fill, point, click } = await journal(t, 390, true);
+  const goal = "document.querySelector('.goal')";
+  const edit = async () => {
+    await run("document.querySelector('#daily-goal').click()");
+    await until("document.activeElement.id === 'goal-kcal'");
+    assert.match(
+      await run("document.querySelector('#goal-help').innerText"),
+      /Connected agents can read your goal and progress but can’t change your goal/,
+    );
+  };
+  await edit();
+  for (const value of ["0", "1.5", "-1", "1e3"]) {
+    await fill("goal-kcal", value);
+    await click(await point("Save goal"));
+    await until("document.querySelector('#goal-error')");
+  }
+  await fill("goal-kcal", "720");
+  await click(await point("Save goal"));
+  await until(goal + "?.textContent.includes('50% of daily goal reached')");
+  assert.equal(await run("document.querySelector('progress').position"), 0.5);
+  assert.ok(await run(goal + ".textContent.includes('360 kcal left')"));
+  await edit();
+  await fill("goal-kcal", "300");
+  await click(await point("Save goal"));
+  await until(goal + "?.textContent.includes('60 kcal over')");
+  const saved = await db("goal_get");
+  assert.equal(saved.kcal, 300);
+  await db("goal_set", { ...saved, kcal: 400 });
+  await run("window.dispatchEvent(new Event('focus'))");
+  await until(goal + "?.textContent.includes('90% of daily goal reached')");
+  assert.equal(await run("document.querySelectorAll('.goal-warning').length"), 1);
+  assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
+  await run("document.querySelector('#nav-history').click()");
+  await until("document.querySelector('table')");
+  assert.equal(await run(goal), null);
+  await run("document.querySelector('#nav-journal').click()");
+  await until("document.querySelector('#daily-goal:enabled')");
+  await edit();
+  await run("document.querySelector('dialog .danger-ink').click()");
+  await click(await point("Clear goal"));
+  await until("document.querySelector('[aria-label=\"Set daily goal\"]')");
+  assert.equal((await db("goal_get")).kcal, null);
+  assert.equal(await run("document.querySelectorAll('summary').length"), 1);
+});
+
+test("an open journal rolls over at local midnight, preserving the goal", async (t) => {
+  const { origin, signIn } = await fixture(t);
+  const db = await signIn();
+  await db("profile_set", { timezone: "America/Toronto" });
+  await db("goal_set", { version: null, kcal: 360 });
+  await db("meal_create", { meal: { ...meal, occurred_at: "2026-03-09T03:00Z" } });
+  const { run, until, send } = await visit(t, 1280, origin, db);
+  await until("document.querySelector('#daily-goal:enabled')");
+  // Advance the journal's wall clock only. Session and grant lifetimes use Date.now().
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `
+    const offset = Date.parse("2026-03-09T03:59:58.500Z") - Date.now();
+    window.Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [Date.now() + offset])); }
+    };`,
+  });
+  await send("Page.reload");
+  await until("document.querySelector('.goal-warning')?.textContent === 'Daily goal reached'");
+  await until("document.querySelector('.goal')?.textContent.includes('360 kcal left')");
+  assert.equal(await run("document.querySelector('.goal-warning')"), null);
+  assert.equal(await run("document.querySelector('progress').value"), 0);
+  assert.equal(await run("history.state.day"), "2026-03-09");
+});
+
 test("choosing the displayed date reloads newly saved meals", async (t) => {
   const { db, run, until } = await journal(t, 1280);
   await db("meal_create", { meal });
@@ -406,7 +477,7 @@ test("limited approval leaves no grant and tells the person how to retry", async
   blocked.add("connection_request");
   const flow = await beginRemote(t, origin);
   await send("Page.navigate", { url: flow.saved.url.href });
-  await until(`${action}?.textContent === "Allow for 24 hours" && !${action}.disabled`);
+  await until(`${action}?.textContent === "Allow until revoked" && !${action}.disabled`);
   await run(`${action}.click()`);
   await checkLimit(run, until, /Access wasn’t granted/);
   assert.ok(await run("!!document.querySelector('dialog[open] [role=alert]')"));
@@ -438,6 +509,68 @@ test("cancel clears the pending ticket and a failed revocation shows a recovery 
   await until("!document.querySelector('dialog') && document.querySelector('article button:enabled')");
 });
 
+test("revoked connections stay hidden across stale and failed refreshes", async (t) => {
+  const { run, until, point, click } = await journal(t, 390);
+  await run(`(() => {
+    const original = window.fetch;
+    const base = { client_name: "Same name", approved_at: "2026-01-01T00:00:00Z", revoked_at: null };
+    window.testGrants = [
+      { ...base, id: "random-a", connection_id: "a", expires_at: null },
+      { ...base, id: "random-b", connection_id: "b", expires_at: "2099-01-01T00:00:00Z" },
+      { ...base, id: "random-c", connection_id: "c", expires_at: "2020-01-01T00:00:00Z" },
+      { ...base, id: "random-d", connection_id: "d", expires_at: null, revoked_at: "2026-01-02T00:00:00Z" },
+    ];
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/grants_list')) {
+        if (window.failGrants) return Promise.resolve(new Response('{}', { status: 500 }));
+        const grants = window.testGrants.map(g => ({ ...g, id: crypto.randomUUID() }));
+        return Promise.resolve(Response.json({ grants }));
+      }
+      if (String(url).endsWith('/revoke_access')) {
+        window.failGrants = true;
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      return original(url, options);
+    };
+  })()`);
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelectorAll('article.record').length === 3");
+  assert.ok(await run("document.body.innerText.includes('Access lasts until you revoke it.')"));
+  assert.ok(await run("document.body.innerText.includes('Expired')"));
+  await run("document.querySelector('article.record button').click()");
+  await click(await point("Revoke access"));
+  await until("document.body.innerText.includes('Access revoked.')");
+  await until("document.body.innerText.includes('Agent access may be out of date')");
+  assert.equal(await run("document.querySelectorAll('article.record button').length"), 1);
+  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+  await run("window.failGrants = false; document.querySelector('#check-grants').click()");
+  await until("document.querySelector('#check-grants:enabled')");
+  assert.equal(await run("document.body.innerText.includes('Access lasts until you revoke it.')"), false);
+  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+  await run("document.querySelector('#nav-settings').click()");
+  await until("document.querySelector('#zone')");
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('#check-grants:enabled')");
+  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+});
+
+test("a confirmed revoke removes the agent and its open dialog in another tab", async (t) => {
+  const { origin, db, run, until, send, point, click } = await journal(t, 1280);
+  await remote(t, origin, db);
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('article.record button:enabled')");
+  await send("Runtime.evaluate", { expression: "window.peer = window.open('/#agents')", userGesture: true });
+  const other = "window.peer.document";
+  await until(`${other}.querySelector('article.record button:enabled')`);
+  await run(`${other}.querySelector('article.record button').click()`);
+  await until(`${other}.querySelector('dialog[open]')`);
+  await run("document.querySelector('article.record button').click()");
+  await click(await point("Revoke access"));
+  await until("document.body.innerText.includes('Access revoked.')");
+  await until(`${other}.body.innerText.includes('No agents connected.') && !${other}.querySelector('dialog')`);
+  assert.equal(await run(`${other}.body.innerText.includes('Test client')`), false);
+});
+
 test("copy link offers feedback and a selected fallback on mobile", async (t) => {
   const { run, until, origin } = await journal(t, 320);
   await run("document.querySelector('#nav-agents').click()");
@@ -460,6 +593,48 @@ test("copy link offers feedback and a selected fallback on mobile", async (t) =>
   );
 });
 
+test("the mobile agent guide explains setup and offers keyboard-accessible, copyable instructions", async (t) => {
+  const { run, until, key, size } = await journal(t, 320);
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('.agent-instructions summary')");
+  const guide = await run("document.querySelector('.account').innerText");
+  assert.match(guide, /remote MCP with OAuth/);
+  assert.match(guide, /Tools or Connectors.*custom remote MCP server.*paste the URL/);
+  assert.match(guide, /same account.*approve access/);
+  assert.match(guide, /Enable Calorie Tracker in the chat/);
+  assert.match(guide, /no universal keyword.*Log this meal in Calorie Tracker/);
+  assert.match(guide, /Review the estimate.*confirm to save.*Journal/);
+  assert.match(guide, /Revoke access.*confirm to disconnect/);
+  assert.equal(await run("document.querySelectorAll('ol.steps li').length"), 4);
+  const field = "document.querySelector('#agent-instructions')";
+  assert.equal(await run("document.querySelector('.agent-instructions').open"), false);
+  await run("document.querySelector('.agent-instructions summary').focus()");
+  await key("Enter", 13);
+  await until("document.querySelector('.agent-instructions[open]')");
+  assert.ok(await run(`${field}.readOnly && ${field}.labels.length === 1`));
+  const instructions = await run(`${field}.value`);
+  assert.match(instructions, /^When I send a meal photo.*confirm before saving.*daily progress returned by the tracker/);
+  await run("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => window.copied = text}})");
+  await key("Tab", 9);
+  assert.equal(await run("document.activeElement.id"), "agent-instructions");
+  await key("Tab", 9);
+  assert.equal(await run("document.activeElement.id"), "copy-instructions");
+  await key("Enter", 13);
+  const status = "document.querySelector('.agent-instructions [role=status]').textContent";
+  await until(`${status}.includes('Instructions copied')`);
+  assert.equal(await run("window.copied"), instructions);
+  await run("navigator.clipboard.writeText = async () => { throw Error() }");
+  await run("document.querySelector('#copy-instructions').click()");
+  await until(`${status}.includes('Copy the selected instructions')`);
+  assert.equal(await run("document.activeElement.id"), "agent-instructions");
+  assert.equal(await run(`${field}.selectionStart`), 0);
+  assert.equal(await run(`${field}.selectionEnd`), instructions.length);
+  for (const width of [320, 768, 1280]) {
+    await size(width, 800);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
+  }
+});
+
 test("authorization survives sign-in and setup, requires a fresh decision and can be revoked by name", async (t) => {
   const { origin } = await fixture(t);
   const flow = await beginRemote(t, origin, "none", origin + "/privacy.html");
@@ -477,7 +652,7 @@ test("authorization survives sign-in and setup, requires a fresh decision and ca
   assert.ok(await run("document.querySelector('dialog').innerText.includes('/privacy.html')"));
   const point = actionPoint(run, until);
   assert.equal(await run("document.querySelectorAll('dialog .actions button:disabled').length"), 2);
-  const allow = await point("Allow for 24 hours");
+  const allow = await point("Allow until revoked");
   await send("Network.enable");
   const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
   await send("Network.emulateNetworkConditions", { ...network, offline: true });
@@ -500,6 +675,8 @@ test("authorization survives sign-in and setup, requires a fresh decision and ca
   assert.equal(await run(`${action}.disabled`), true);
   await click(await point("Revoke access"));
   await until("document.body.innerText.includes('Access revoked.')");
+  await until("document.body.innerText.includes('No agents connected.')");
+  assert.equal(await run("document.body.innerText.includes('Test client')"), false);
   await assert.rejects(agent("connection_status"), { code: 401 });
 });
 

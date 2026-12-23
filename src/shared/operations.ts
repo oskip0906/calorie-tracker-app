@@ -71,21 +71,33 @@ export const gatewayBrowser = {
 } satisfies Record<string, Operation>;
 
 const opaque = z.string().min(1).max(8192);
+const goal = z.strictObject({
+  kcal: z.int().positive().max(999999999).nullable(),
+  version: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+});
 const ticket = z.strictObject({ ticket: opaque });
 const redirect = z.strictObject({ redirect_uri: z.string() });
 export const browser = {
   ...journal,
+  goal_get: { input: empty, output: goal },
+  goal_set: { input: goal, output: goal },
   consent_review: {
     input: ticket,
-    output: redirect.extend({ client_name: plain(), expires_at: instant }),
+    output: redirect.extend({ client_name: plain(), expires_at: instant, ongoing: z.boolean() }),
   },
   consent_decide: {
-    input: ticket.extend({ decision: z.enum(["approve", "cancel"]) }),
+    input: ticket.extend({ decision: z.enum(["approve", "approve_ongoing", "cancel"]) }),
     output: redirect,
   },
   grants_list: {
     input: empty,
-    output: z.strictObject({ grants: z.array(grant.omit({ request_code: true }).extend({ id: opaque })) }),
+    output: z.strictObject({
+      grants: z.array(grant.omit({ request_code: true }).extend({
+        id: opaque,
+        connection_id: opaque,
+        expires_at: instant.nullable(),
+      })),
+    }),
   },
   revoke_access: { input: z.strictObject({ id: opaque }), output: ok },
 } satisfies Record<string, Operation>;
