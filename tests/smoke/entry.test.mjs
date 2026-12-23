@@ -65,6 +65,20 @@ test("the built journal references static assets under public", async () => {
   }
 });
 
+test("bookmarks and home screen shortcuts use the same app name", async () => {
+  for (const page of ["index.html", "privacy.html"]) {
+    const html = await readFile(new URL("public/" + page, root), "utf8");
+    assert.match(html, /<title>Calorie Tracker<\/title>/);
+    assert.match(html, /name="application-name" content="Calorie Tracker"/);
+    assert.match(html, /name="apple-mobile-web-app-title" content="Calorie Tracker"/);
+    assert.match(html, /rel="manifest" href="\/app\.webmanifest"/);
+  }
+  const manifest = JSON.parse(await readFile(new URL("public/app.webmanifest", root), "utf8"));
+  assert.equal(manifest.name, "Calorie Tracker");
+  assert.equal(manifest.short_name, "Calorie Tracker");
+  assert.equal(manifest.start_url, "/");
+});
+
 test("the built privacy notice shares the journal stylesheet and only loads the theme script", async () => {
   const home = await readFile(new URL("public/index.html", root), "utf8");
   const privacy = await readFile(new URL("public/privacy.html", root), "utf8");
