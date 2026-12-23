@@ -101,7 +101,10 @@ export function Consent({
 const instructions =
   "When I send a meal photo, estimate the foods, portions and calories. " +
   "Show me the meal time, items and total. Ask me to confirm before saving to Calorie Tracker. " +
-  "After saving, report the daily progress returned by the tracker.";
+  "After saving, report the daily progress returned by the tracker. " +
+  "When I ask for a day or week report, use Calorie Tracker’s get_report. " +
+  "Show local dates and times, foods, portions, estimated calories, daily totals and goal progress if available. " +
+  "Mark days with no entries. For a full breakdown, read every page or tell me what’s missing.";
 
 function ConnectionGuide() {
   const linkField = useRef<HTMLInputElement>(null);
@@ -163,6 +166,15 @@ function ConnectionGuide() {
         <p>There’s no universal keyword. Send a meal photo and try “Log this meal in Calorie Tracker”.</p>
         <p>Review the estimate, correct any details and confirm to save. Check <strong>Journal</strong> for the meal.</p>
         <p className="small">Photos stay in chat.</p>
+      </div>
+      <div className="stack tight">
+        <h3>Ask for a report in chat</h3>
+        <p>“What did I eat today? Show each portion and how close I am to my goal.”</p>
+        <p>“Break down my last seven days by meal. Which day had the most calories?”</p>
+        <p className="small">
+          Reports use your journal’s time zone. Ask for a calendar week for Monday through Sunday.
+          Reading a report doesn’t change your journal.
+        </p>
       </div>
       <details className="agent-instructions">
         <summary>
