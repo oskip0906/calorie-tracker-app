@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Entry, Period } from "../shared/meal.js";
 import type { Goal } from "../shared/goal.js";
@@ -10,6 +10,7 @@ import { Icon } from "./Icon.js";
 import { DateControls, DailyEstimates, MealList, Summary } from "./Meals.js";
 import { focus, Heading, Notice, pretty, stamp, type Client } from "./ui.js";
 import { nextDayCheck, readPage, today } from "./history.js";
+import { pollInterval } from "./journalReads.js";
 
 const Editor = lazy(() => import("./Editor.js").then(({ Editor }) => ({ default: Editor })));
 const views = { journal: "Journal", history: "History", agents: "Agents", settings: "Settings" };
@@ -17,6 +18,12 @@ type View = keyof typeof views;
 type Route = { view: View; day: string; ticket: string };
 type Position = { expanded: string[]; pages: number; scroll: number; target: string };
 type Outcome = { text: string; moved?: string; warning?: boolean };
+type LoadOptions = {
+  mode?: "visit" | "refresh" | "focus" | "poll" | "mutation";
+  previous?: Period | undefined;
+  count?: number;
+  after?: string;
+};
 
 function initial(zone: string): Route {
   const ticket = authorizationTicket();
@@ -41,7 +48,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   const week = view === "history";
   const reading = week || view === "journal";
   const [data, setData] = useState<Period>();
-  const [goal, setGoal] = useState<Goal | null>(null);
+  const [goal, setGoal] = useState<Goal | null>();
   const [editingGoal, setEditingGoal] = useState<Goal>();
   const [initialDay] = useState(() => today(initialZone));
   const currentDay = useRef(initialDay);
@@ -53,16 +60,21 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   const [editor, setEditor] = useState<{ entry: Entry | null; remove: boolean; zone: string } | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);
   const request = useRef(0);
+  const goalRequest = useRef(0);
+  const lastRead = useRef(0);
   const restore = useRef<Position | undefined>(undefined);
   // Keep meal IDs and scroll targets in this session's component, out of URLs and browser storage.
   const positions = useRef(new Map<number, Position>());
   const pages = useRef(0);
-  const version = useRef("");
+  const version = useRef({ id: "", zone: "" });
 
   const load = useCallback(
-    async (previous?: Period, count = 1, after?: string, quiet = false) => {
+    async ({ previous, count = 1, after, mode = "refresh" }: LoadOptions = {}) => {
       if (!reading || !navigator.onLine) return;
       const seq = ++request.current;
+      const quiet = mode === "poll" || mode === "focus";
+      if (!previous && (mode === "focus" || mode === "refresh")) db.journal.clear();
+      const cached = mode === "visit" ? db.journal.page(day, week) : undefined;
       if (!quiet) {
         setBusy(true);
         setFailure(null);
@@ -71,14 +83,16 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       let rows = previous;
       let pageCount = previous ? pages.current : 0;
       try {
-        const goalRead = !week && !previous ? db.rpc("goal_get", {}) : null;
+        // A slow optional goal must not delay meals or the next cursor.
+        if (!week && !previous) {
+          const id = ++goalRequest.current;
+          void db.journal.goal().then((result) => {
+            if (id === goalRequest.current) setGoal(result);
+          });
+        }
+        const at = cached?.at ?? Date.now();
         for (let i = 0; i < count; i++) {
-          const page = await readPage(db, day, week, rows);
-          if (goalRead && i === 0) {
-            const result = await goalRead;
-            if (seq !== request.current) return;
-            setGoal(result.data);
-          }
+          const page = i === 0 && cached ? cached.data : await readPage(db, day, week, rows);
           if (seq !== request.current) return;
           if (page === "changed") {
             setOutcome({
@@ -88,7 +102,12 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
             void load();
             return;
           }
-          if (quiet && i === 0 && page.version === version.current) return;
+          if (!rows) {
+            lastRead.current = at;
+            if (!cached) db.journal.remember(day, week, page, at);
+            if (quiet && page.version === version.current.id && page.timezone === version.current.zone)
+              return;
+          }
           rows = page;
           pageCount++;
           if (!rows.has_more) break;
@@ -99,11 +118,11 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         restore.current = undefined;
         const initialRead = pages.current === 0;
         pages.current = pageCount;
-        version.current = rows.version;
+        version.current = { id: rows.version, zone: rows.timezone };
         setFailure(null);
         setData(rows);
         setZone(rows.timezone);
-        setChecked(new Date().toISOString());
+        setChecked(new Date(at).toISOString());
         setExpanded((open) => {
           if (saved) return saved.expanded;
           if (after && meals.some((m) => "meal-" + m.id === after)) {
@@ -156,10 +175,12 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       history.pushState({ day: next.day, position: index + 1 }, "", "#" + next.view);
     }
     request.current++;
+    goalRequest.current++;
     pages.current = 0;
     restore.current = back ? positions.current.get(index) : undefined;
     setExpanded([]);
     setEditingGoal(undefined);
+    setGoal(undefined);
     setData(undefined);
     setChecked("");
     setFailure(null);
@@ -185,13 +206,16 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
     return () => window.removeEventListener("popstate", pop);
   });
 
-  useEffect(() => {
-    if (online && reading) void load(undefined, restore.current?.pages || pages.current || 1);
+  // A cache hit can restore the view before the loading skeleton paints.
+  useLayoutEffect(() => {
+    if (!online) db.journal.clear();
+    if (online && reading) void load({ count: restore.current?.pages || pages.current || 1, mode: "visit" });
     else setBusy(false);
     return () => {
       request.current++;
+      goalRequest.current++;
     };
-  }, [route, online, load]);
+  }, [route, online, load, db]);
 
   useEffect(() => {
     if (editor || editingGoal) return;
@@ -201,6 +225,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       const current = today(zone);
       const previous = currentDay.current;
       currentDay.current = current;
+      if (current !== previous) db.journal.clear();
       if (current !== previous && day === previous && !week) {
         // Follow Today without pushing another navigation entry or changing
         // a deliberately selected historical date.
@@ -224,29 +249,51 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       window.removeEventListener("focus", checkDate);
       document.removeEventListener("visibilitychange", checkDate);
     };
-  }, [route, zone, editor, editingGoal, online]);
+  }, [route, zone, editor, editingGoal, online, db]);
 
   useEffect(() => {
-    if (!online || !reading || editor || editingGoal || busy || failure) return;
-    let refreshing = false;
-    const refreshQuietly = () => {
-      if (refreshing || document.hidden || !navigator.onLine) return;
-      refreshing = true;
-      void load(undefined, pages.current || 1, undefined, true).finally(() => {
-        refreshing = false;
+    if (!reading) {
+      window.addEventListener("focus", db.journal.clear);
+      document.addEventListener("visibilitychange", db.journal.clear);
+      return () => {
+        window.removeEventListener("focus", db.journal.clear);
+        document.removeEventListener("visibilitychange", db.journal.clear);
+      };
+    }
+    if (!online || editor || editingGoal || busy || failure) return;
+    let refreshing: "focus" | "poll" | undefined;
+    function refreshQuietly(mode: "focus" | "poll") {
+      if (document.hidden || !navigator.onLine) return;
+      // Focus also checks the goal, even if a meal-only poll is outstanding.
+      if (refreshing && (mode === "poll" || refreshing === "focus")) return;
+      refreshing = mode;
+      if (mode === "focus") {
+        clearTimeout(timer);
+        timer = window.setTimeout(poll, pollInterval);
+      }
+      void load({ count: pages.current || 1, mode }).finally(() => {
+        if (refreshing === mode) refreshing = undefined;
       });
+    }
+    const foreground = () => refreshQuietly("focus");
+    const poll = () => {
+      timer = window.setTimeout(poll, pollInterval);
+      refreshQuietly("poll");
     };
-    const timer = window.setInterval(refreshQuietly, 15000);
-    window.addEventListener("focus", refreshQuietly);
-    document.addEventListener("visibilitychange", refreshQuietly);
+    // Reopening a cached day must not buy it another full polling interval.
+    const age = Math.max(0, Date.now() - lastRead.current);
+    let timer = window.setTimeout(poll, Math.max(0, pollInterval - age));
+    window.addEventListener("focus", foreground);
+    document.addEventListener("visibilitychange", foreground);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", refreshQuietly);
-      document.removeEventListener("visibilitychange", refreshQuietly);
+      clearTimeout(timer);
+      window.removeEventListener("focus", foreground);
+      document.removeEventListener("visibilitychange", foreground);
     };
-  }, [online, reading, editor, editingGoal, busy, failure, load]);
+  }, [online, reading, editor, editingGoal, busy, failure, load, db]);
 
   function edit(entry: Entry | null, remove = false) {
+    request.current++;
     history.pushState({ ...history.state, day, editing: true }, "");
     // Reconnecting can reload a changed account zone. Keep this draft's wall time in its original zone.
     setEditor({ entry, remove, zone });
@@ -272,7 +319,12 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
     const target = saved ?? neighbor;
     dismiss(() => {
       if (inspectDay && inspectDay !== day) go("journal", inspectDay);
-      else void load(undefined, pages.current || 1, target ? "meal-" + target.id : "meals");
+      else
+        void load({
+          count: pages.current || 1,
+          after: target ? "meal-" + target.id : "meals",
+          mode: "mutation",
+        });
       setOutcome({
         text,
         moved: saved && (saved.day !== day || week) ? saved.day : "",
@@ -282,7 +334,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   }
 
   const open = (date: string) => go("journal", date);
-  const refresh = () => void load(undefined, pages.current || 1);
+  const refresh = () => void load({ count: pages.current || 1 });
   const disabled = !!failure || !online || busy;
   const offline = !online && <Notice kind="warn">You’re offline. Reconnect to make changes.</Notice>;
   return (
@@ -374,7 +426,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
               </p>
               <button
                 disabled={!online || busy}
-                onClick={failure === "more" ? () => void load(data) : refresh}
+                onClick={failure === "more" ? () => void load({ previous: data }) : refresh}
               >
                 {failure === "more" ? "Retry page" : data ? "Retry refresh" : "Retry"}
               </button>
@@ -397,7 +449,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
             {data && (
               <div className="layout">
                 <Summary data={data} day={day} week={week} open={open} history={() => go("history")}>
-                  {!week && (
+                  {!week && goal !== undefined && (
                     <DailyGoal
                       goal={goal}
                       total={data.total_kcal}
@@ -405,6 +457,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                       edit={(snapshot) => {
                         // Discard a quiet refresh that started before this edit.
                         request.current++;
+                        goalRequest.current++;
                         setEditingGoal(snapshot);
                       }}
                       retry={refresh}
@@ -422,7 +475,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                       setExpanded((list) => (show ? [...list, id] : list.filter((x) => x !== id)))
                     }
                     edit={edit}
-                    more={() => void load(data)}
+                    more={() => void load({ previous: data })}
                     agents={() => go("agents")}
                   />
                 </div>
@@ -436,7 +489,9 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
               online={online}
               close={(saved, reload) => {
                 setEditingGoal(undefined);
+                goalRequest.current++;
                 if (saved) {
+                  db.journal.saved(saved);
                   setGoal(saved);
                   setOutcome({ text: saved.kcal ? "Daily goal saved." : "Daily goal cleared." });
                 }

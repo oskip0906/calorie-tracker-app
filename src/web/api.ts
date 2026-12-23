@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { profileFull } from "../shared/http.js";
 import type { browser } from "../shared/operations.js";
+import { journalReads } from "./journalReads.js";
 
 type Methods = typeof browser;
 type Reply<T> =
@@ -42,6 +43,10 @@ export function createClient(
   let deadline = Date.parse(session.expires_at);
   let checking: Promise<boolean> | undefined;
   let signingOut = false;
+  const journal = journalReads(
+    () => active() && !checking && !signingOut && Date.now() < deadline,
+    async () => (await rpc("goal_get", {})).data,
+  );
 
   // A timer, a foreground event and a save can all wake up together. Ask the
   // server once and keep this editor bound to the login that opened it.
@@ -51,6 +56,7 @@ export function createClient(
       .then((next) => {
         if (!active()) return false;
         if (next?.csrf !== session.csrf) {
+          journal.clear();
           end("expired");
           return false;
         }
@@ -83,6 +89,7 @@ export function createClient(
         logout || deadline - Date.now() <= 60000,
       );
       if (response.status === 401 || response.status === 403) {
+        journal.clear();
         const denied = response.status === 403 && (await response.json()).error !== "csrf";
         if (active()) end(denied ? "denied" : "expired");
       }
@@ -97,16 +104,31 @@ export function createClient(
     }
   }
 
+  async function rpc<K extends keyof Methods>(operation: K, input: z.input<Methods[K]["input"]>) {
+    const invalidate =
+      operation === "profile_set" || operation === "goal_set"
+        ? journal.clear
+        : ["meal_create", "meal_update", "meal_delete"].includes(operation)
+          ? journal.clearPages
+          : undefined;
+    // Even a lost reply can mean the write committed. Discard reads made
+    // before or during the change, including those for other dates.
+    invalidate?.();
+    const result = await post<z.output<Methods[K]["output"]>>("/api/browser/" + operation, input);
+    invalidate?.();
+    return result;
+  }
+
   return {
     verify,
+    journal,
     // Keep confirmed revocations across visits to Agents in this login.
     revokedConnections: new Set<string>(),
     expiresAt: () => deadline,
-    rpc<K extends keyof Methods>(operation: K, input: z.input<Methods[K]["input"]>) {
-      return post<z.output<Methods[K]["output"]>>("/api/browser/" + operation, input);
-    },
+    rpc,
     async logout() {
       signingOut = true;
+      journal.clear();
       try {
         // Let a pending session response set its cookie before clearing it.
         await checking?.catch(() => false);
