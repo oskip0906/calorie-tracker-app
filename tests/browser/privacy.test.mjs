@@ -11,6 +11,7 @@ test("the signed-out home links to privacy even when the access check fails", as
 
   async function openPrivacy(heading, action, theme) {
     await until(`document.querySelector('h1')?.textContent === "${heading}"`);
+    assert.equal(await run("document.title"), "Calorie Tracker");
     assert.match(await run("document.querySelector('.access button:enabled').innerText"), action);
     assert.match(
       await run("document.body.innerText"),
@@ -23,6 +24,7 @@ test("the signed-out home links to privacy even when the access check fails", as
     await run(`${link}.click()`);
     await until("location.pathname === '/privacy.html' && document.readyState === 'complete'");
     assert.equal(await run("document.querySelector('h1').innerText"), "Privacy in Calorie Tracker");
+    assert.equal(await run("document.title"), "Calorie Tracker");
     assert.equal(await run("getComputedStyle(document.documentElement).colorScheme"), theme);
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
   }

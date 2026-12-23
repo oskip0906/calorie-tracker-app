@@ -51,6 +51,9 @@ export async function openJournal(t, origin) {
     await click('button[aria-label^="Choose end date"]');
     await run(`document.querySelector('#date-picker input').value = "${day}"`);
     await click('button[form="date-picker"]');
+    await until(`document.getElementById('day-${day}')`);
+    assert.equal(await run("document.querySelector('.meal-list, #add, .meal')"), null);
+    await click("#day-" + day);
     await until("document.querySelectorAll('summary').length === 20");
     await click(".meal-list > button.outline:enabled");
     await until("document.querySelectorAll('summary').length === 22");

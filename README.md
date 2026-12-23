@@ -51,7 +51,9 @@ Connected agents can read your goal and progress with your meal history. Only yo
 
 ## Read your journal
 
-**Journal** shows the newest meal first. The ≈ symbol marks an estimate. Each total uses the stored decimals and rounds once for display, so rounded items may not add up to the displayed total. **History** shows seven local dates ending on your selected day. Use the arrows to move one week or open a date in the table. **No entries** means nothing was recorded. A recorded zero appears as 0. Totals include meals beyond **Load more**.
+**Journal** shows the newest meal first. The ≈ symbol marks an estimate. Each total uses the stored decimals and rounds once for display, so rounded items may not add up to the displayed total. Totals include all meals, even before you choose **Load more**.
+
+**History** shows seven local dates ending on your selected day. Use the arrows to move one week. Open a date in the table to see or manage its meals in **Journal**. **No entries** means nothing was recorded. A recorded zero appears as 0.
 
 The open journal checks for new meals every 15 seconds and when you return to the tab. Automatic checks pause while you edit a meal. Choose **Refresh** to check immediately. You can also open the date picker and choose **Apply** with the same date selected. Offline changes are never queued. If a save is unconfirmed, check the journal or the current meal before trying again. If the app confirms a save but the refresh fails, retry the refresh. If someone else changed the meal, compare both versions and review the current entry before editing or deleting it.
 
@@ -64,7 +66,6 @@ Use an agent that supports remote MCP with OAuth.
 1. Open **Agents** and choose **Copy link**. The URL is the same for everyone, for example `https://your-tracker.example/mcp`. It contains no credentials.
 2. In your agent’s **Tools** or **Connectors**, add a custom remote MCP server and paste the URL. Choose Streamable HTTP and OAuth if prompted.
 3. Sign in with the same account you use for your journal. Check the return address on **Review agent access**. The agent supplies its own unverified name. If you recognize the request and want ongoing access, choose **Allow until revoked**.
-4. Enable Calorie Tracker in the chat where you’ll send photos.
 
 There’s no universal keyword. Send a meal photo and try “Log this meal in Calorie Tracker”. Review the portions and calories, correct any mistakes, then confirm to save. Check **Journal** on the meal’s local date. The tracker receives text and estimates. Photos stay with your chat provider.
 
@@ -75,10 +76,6 @@ Once connected, you can ask for a report without opening the app. Reports only r
 - “Show the calendar week containing December 16, 2026. How many days did I log and what was my average?”
 
 Dates follow your journal’s time zone. A week includes the selected date and the six days before it. A calendar week runs Monday through Sunday. Days without entries are marked as missing. A logged zero counts toward the average. Goal comparisons use your current daily goal, even for earlier dates.
-
-If your agent supports custom instructions, open **Personal agent instructions (optional)** in **Agents** and choose **Copy instructions**. Paste the following into your agent’s settings.
-
-> When I send a meal photo, estimate the foods, portions and calories. Show me the meal time, items and total. Ask me to confirm before saving to Calorie Tracker. After saving, report the daily progress returned by the tracker. When I ask for a day or week report, use Calorie Tracker’s get_report. Show local dates and times, foods, portions, estimated calories, daily totals and goal progress if available. Mark days with no entries. For a full breakdown, read every page or tell me what’s missing.
 
 Ongoing access has no expiry. Your agent renews its credentials automatically, even after you sign out. Earlier approvals keep their original deadlines. Older pending requests and clients registered only for authorization codes still offer **Allow for 24 hours**. To switch, start a new connection with a client that supports refresh tokens and approve ongoing access.
 

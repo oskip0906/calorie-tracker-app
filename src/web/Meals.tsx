@@ -210,7 +210,6 @@ export function DailyEstimates({ data, open }: { data: Period; open: (day: strin
 
 type MealListProps = {
   data: Period;
-  week: boolean;
   disabled: boolean;
   expanded: string[];
   toggle: (id: string, open: boolean) => void;
@@ -219,31 +218,25 @@ type MealListProps = {
   agents: () => void;
 };
 
-export function MealList({ data, week, disabled, expanded, toggle, edit, more, agents }: MealListProps) {
+export function MealList({ data, disabled, expanded, toggle, edit, more, agents }: MealListProps) {
   return (
     <section className="meal-list">
       <div className="between">
         <h2 id="meals" tabIndex={-1}>
-          {week ? "All meals" : "Meals"}
+          Meals
         </h2>
-        {!week && (
-          <button id="add" className="primary" disabled={disabled} onClick={() => edit(null)}>
-            <Icon name="add" />
-            Add meal
-          </button>
-        )}
+        <button id="add" className="primary" disabled={disabled} onClick={() => edit(null)}>
+          <Icon name="add" />
+          Add meal
+        </button>
       </div>
       {!data.meals.length && (
         <div className="panel stack empty">
           <span className="medallion">
             <Icon name="bowl" />
           </span>
-          <h3>{week ? "No meals this week" : "Nothing recorded for this day"}</h3>
-          <p className="muted">
-            {week
-              ? "Choose another week or open a day to add a meal."
-              : "Add a meal here or connect an agent to save meals you confirm."}
-          </p>
+          <h3>Nothing recorded for this day</h3>
+          <p className="muted">Add a meal here or connect an agent to save meals you confirm.</p>
           <button className="soft" onClick={agents}>
             <Icon name="agents" />
             Connect an agent
@@ -270,7 +263,6 @@ export function MealList({ data, week, disabled, expanded, toggle, edit, more, a
               <span className="meal-title">
                 <b>{meal.label}</b>
                 <time className="time" dateTime={meal.occurred_at}>
-                  {week && short(meal.day) + " · "}
                   {time}
                 </time>
               </span>

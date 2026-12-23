@@ -98,32 +98,20 @@ export function Consent({
   );
 }
 
-const instructions =
-  "When I send a meal photo, estimate the foods, portions and calories. " +
-  "Show me the meal time, items and total. Ask me to confirm before saving to Calorie Tracker. " +
-  "After saving, report the daily progress returned by the tracker. " +
-  "When I ask for a day or week report, use Calorie Tracker’s get_report. " +
-  "Show local dates and times, foods, portions, estimated calories, daily totals and goal progress if available. " +
-  "Mark days with no entries. For a full breakdown, read every page or tell me what’s missing.";
-
 function ConnectionGuide() {
   const linkField = useRef<HTMLInputElement>(null);
-  const instructionField = useRef<HTMLTextAreaElement>(null);
-  const [feedback, setFeedback] = useState<{ target: "link" | "instructions"; message: string }>();
+  const [feedback, setFeedback] = useState("");
 
-  async function copy(target: "link" | "instructions") {
-    const field = target === "link" ? linkField.current : instructionField.current;
+  async function copyLink() {
+    const field = linkField.current;
     if (!field) return;
     try {
       await navigator.clipboard.writeText(field.value);
-      const message = target === "link"
-        ? "Link copied. Paste it in your agent’s MCP settings."
-        : "Instructions copied. Paste them in your agent’s custom instructions.";
-      setFeedback({ target, message });
+      setFeedback("Link copied. Paste it in your agent’s MCP settings.");
     } catch {
       field.focus();
       field.select();
-      setFeedback({ target, message: `Copy the selected ${target} using your device’s Copy command.` });
+      setFeedback("Copy the selected link using your device’s Copy command.");
     }
   }
 
@@ -143,12 +131,12 @@ function ConnectionGuide() {
             value={location.origin + "/mcp"}
             onFocus={(e) => e.currentTarget.select()}
           />
-          <button id="copy-link" className="primary" onClick={() => copy("link")}>
+          <button id="copy-link" className="primary" onClick={copyLink}>
             <Icon name="agents" /> Copy link
           </button>
         </div>
         <p className="small" role="status">
-          {feedback?.target === "link" && feedback.message}
+          {feedback}
         </p>
       </div>
       <ol className="steps">
@@ -158,7 +146,6 @@ function ConnectionGuide() {
           MCP server and paste the URL.
         </li>
         <li>Sign in with the same account you use for this journal. Check the return address and approve access.</li>
-        <li>Enable Calorie Tracker in the chat where you’ll send photos.</li>
       </ol>
       <hr className="rule" />
       <div className="stack tight">
@@ -176,30 +163,6 @@ function ConnectionGuide() {
           Reading a report doesn’t change your journal.
         </p>
       </div>
-      <details className="agent-instructions">
-        <summary>
-          Personal agent instructions (optional) <Icon name="down" />
-        </summary>
-        <div className="stack tight">
-          <label htmlFor="agent-instructions">Paste this into your agent’s custom instructions</label>
-          <textarea
-            id="agent-instructions"
-            ref={instructionField}
-            readOnly
-            rows={6}
-            value={instructions}
-            onFocus={(e) => e.currentTarget.select()}
-          />
-          <div>
-            <button id="copy-instructions" className="outline" onClick={() => copy("instructions")}>
-              Copy instructions
-            </button>
-          </div>
-          <p className="small" role="status">
-            {feedback?.target === "instructions" && feedback.message}
-          </p>
-        </div>
-      </details>
     </section>
   );
 }

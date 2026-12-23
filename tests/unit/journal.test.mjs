@@ -50,7 +50,7 @@ test("the day uses full totals, labels estimates and exposes named controls with
   assert.match(summary, /Estimated total/);
   assert.match(summary, />201<\/strong>/);
   assert.match(summary, /2 meals/);
-  const meals = render(MealList, { data: period, expanded: ["a"], week: false });
+  const meals = render(MealList, { data: period, expanded: ["a"] });
   assert.match(meals, /<details[^>]* open=""/);
   assert.match(meals, /About 101 kilocalories/);
   assert.match(meals, /aria-label="Edit Toast &amp; jam"/);
@@ -92,7 +92,6 @@ test("one captioned week table distinguishes zero from missing and scales even s
   assert.doesNotMatch(html, / style=/);
   assert.match(render(Summary, { data, day: end, week: true }), /Dec 27, 2026 – Jan 2, 2027 · 3 meals/);
   assert.match(render(DateControls, { day: end, week: true }), /Previous week.*Choose end date.*Next week/);
-  assert.match(render(MealList, { data: period, week: true, expanded: [] }), /Nov 1 · 01:30/);
   assert.equal(shift(day, -7), "2026-10-25");
   assert.equal(shift("2026-03-08", 1), "2026-03-09");
 });

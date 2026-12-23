@@ -571,6 +571,25 @@ test("a confirmed revoke removes the agent and its open dialog in another tab", 
   assert.equal(await run(`${other}.body.innerText.includes('Test client')`), false);
 });
 
+test("History shows totals and opens individual meals only in Journal", async (t) => {
+  const { run, until, entry } = await journal(t, 375, true);
+  assert.equal(await run("document.title"), "Calorie Tracker");
+  await run("document.querySelector('#nav-history').click()");
+  await until("document.querySelectorAll('tbody button').length === 7");
+  assert.equal(await run("document.title"), "Calorie Tracker");
+  assert.equal(await run("document.querySelector('.summary .sum').textContent"), "360");
+  assert.equal(await run("document.querySelector('.meal-list, #add, .meal')"), null);
+  assert.doesNotMatch(await run("document.body.innerText"), /All meals|Load more|Lunch/);
+  await run(`document.getElementById('day-${entry.day}').click()`);
+  await until("document.querySelector('#add:enabled')");
+  assert.equal(await run("document.querySelector('.meal-title b').textContent"), "Lunch");
+  for (const view of ["agents", "settings"]) {
+    await run(`document.querySelector('#nav-${view}').click()`);
+    await until(`document.querySelector('#nav-${view}').ariaCurrent === 'page'`);
+    assert.equal(await run("document.title"), "Calorie Tracker");
+  }
+});
+
 test("copy link offers feedback and a selected fallback on mobile", async (t) => {
   const { run, until, origin } = await journal(t, 320);
   await run("document.querySelector('#nav-agents').click()");
@@ -593,42 +612,22 @@ test("copy link offers feedback and a selected fallback on mobile", async (t) =>
   );
 });
 
-test("the mobile agent guide explains setup and offers keyboard-accessible, copyable instructions", async (t) => {
-  const { run, until, key, size } = await journal(t, 320);
+test("the mobile agent guide keeps three setup steps and report examples", async (t) => {
+  const { run, until, size } = await journal(t, 320);
   await run("document.querySelector('#nav-agents').click()");
-  await until("document.querySelector('.agent-instructions summary')");
+  await until("document.querySelector('#copy-link')");
   const guide = await run("document.querySelector('.account').innerText");
   assert.match(guide, /remote MCP with OAuth/);
   assert.match(guide, /Tools or Connectors.*custom remote MCP server.*paste the URL/);
   assert.match(guide, /same account.*approve access/);
-  assert.match(guide, /Enable Calorie Tracker in the chat/);
+  assert.doesNotMatch(guide, /Enable Calorie Tracker in the chat|Personal agent instructions|Copy instructions/);
   assert.match(guide, /no universal keyword.*Log this meal in Calorie Tracker/);
   assert.match(guide, /Review the estimate.*confirm to save.*Journal/);
   assert.match(guide, /Revoke access.*confirm to disconnect/);
-  assert.equal(await run("document.querySelectorAll('ol.steps li').length"), 4);
-  const field = "document.querySelector('#agent-instructions')";
-  assert.equal(await run("document.querySelector('.agent-instructions').open"), false);
-  await run("document.querySelector('.agent-instructions summary').focus()");
-  await key("Enter", 13);
-  await until("document.querySelector('.agent-instructions[open]')");
-  assert.ok(await run(`${field}.readOnly && ${field}.labels.length === 1`));
-  const instructions = await run(`${field}.value`);
-  assert.match(instructions, /^When I send a meal photo.*confirm before saving.*daily progress returned by the tracker/);
-  await run("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => window.copied = text}})");
-  await key("Tab", 9);
-  assert.equal(await run("document.activeElement.id"), "agent-instructions");
-  await key("Tab", 9);
-  assert.equal(await run("document.activeElement.id"), "copy-instructions");
-  await key("Enter", 13);
-  const status = "document.querySelector('.agent-instructions [role=status]').textContent";
-  await until(`${status}.includes('Instructions copied')`);
-  assert.equal(await run("window.copied"), instructions);
-  await run("navigator.clipboard.writeText = async () => { throw Error() }");
-  await run("document.querySelector('#copy-instructions').click()");
-  await until(`${status}.includes('Copy the selected instructions')`);
-  assert.equal(await run("document.activeElement.id"), "agent-instructions");
-  assert.equal(await run(`${field}.selectionStart`), 0);
-  assert.equal(await run(`${field}.selectionEnd`), instructions.length);
+  assert.equal(await run("document.querySelectorAll('ol.steps li').length"), 3);
+  assert.match(guide, /What did I eat today/);
+  assert.match(guide, /Break down my last seven days by meal/);
+  assert.equal(await run("document.querySelector('.account textarea, #copy-instructions')"), null);
   for (const width of [320, 768, 1280]) {
     await size(width, 800);
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
