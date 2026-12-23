@@ -47,7 +47,7 @@ test("stateless drafts require confirmation, bind to grant and preserve retry id
     assert.equal(!!response.isError, error);
     return JSON.parse(response.content[0].text);
   }
-  assert.equal((await alice.listTools()).tools.length, 6);
+  assert.equal((await alice.listTools()).tools.length, 7);
   await call(alice, "preview_meal", { ...meal, photo: "x" }, true);
   const draft = await call(alice, "preview_meal", meal);
   assert.equal(draft.total_kcal, 90.125);
