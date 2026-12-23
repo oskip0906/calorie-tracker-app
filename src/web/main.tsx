@@ -3,13 +3,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createClient, getSession } from "./api.js";
 import { Icon } from "./Icon.js";
 import { Notice } from "./ui.js";
-import { Start, restorePairing, type Access } from "./Access.js";
+import { Start, captureAuthorization, type Access } from "./Access.js";
 import { Journal } from "./Journal.js";
 import { useAppearance } from "./appearance.js";
 import tomato from "./favicon.svg?no-inline";
 import "../styles/base.css";
 
-restorePairing();
+captureAuthorization();
 
 function App() {
   const [access, setAccess] = useState<Access>("loading");

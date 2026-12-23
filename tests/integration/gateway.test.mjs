@@ -1,46 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { remote } from "../remote.mjs";
 import { startDisposable } from "../../scripts/disposable.mjs";
 import { applyCookies, browserFlow, cookie } from "../helpers.mjs";
 import { openJournal } from "./journal.mjs";
-
-async function adapter(t, origin) {
-  const dir = await mkdtemp(join(tmpdir(), "tracker-integration-"));
-  const client = new Client(
-    { name: "Integration", version: "1" },
-    { capabilities: { elicitation: { form: {} } } },
-  );
-  t.after(async () => {
-    await client.close();
-    await rm(dir, { recursive: true, force: true });
-  });
-  let confirmations = 0;
-  client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
-    assert.match(params.message, /Synthetic lunch/);
-    confirmations++;
-    return { action: "accept", content: { confirm: true } };
-  });
-  await client.connect(
-    new StdioClientTransport({
-      command: process.execPath,
-      args: [resolve("dist/mcp/main.js")],
-      env: { CALORIE_TRACKER_URL: origin, CALORIE_TRACKER_AGENT_FILE: join(dir, "grant.json") },
-    }),
-  );
-  return async (name, args = {}, refused = false) => {
-    const reply = await client.callTool({ name, arguments: args });
-    assert.equal(!!reply.isError, refused, name);
-    if (name === "save_meal") assert.equal(confirmations, 1);
-    return JSON.parse(reply.content[0].text);
-  };
-}
 
 test("disposable gateway browser and agent smoke", async (t) => {
   const { origin, signIn, close } = browserFlow(await startDisposable());
@@ -94,24 +58,23 @@ test("disposable gateway browser and agent smoke", async (t) => {
   assert.equal((await bob("history", range)).meals.length, 0);
   await checkPaging(range.ending);
 
-  const agent = await adapter(t, origin);
-  const { request_code: code } = await agent("connect", { client_name: "Synthetic agent" });
-  assert.equal((await agent("connection_status")).status, "pending");
-  await alice("connection_request", { code, decision: "review" });
-  await alice("connection_request", { code, decision: "approve" });
+  const agent = await remote(t, origin, alice);
   assert.equal((await agent("connection_status")).status, "connected");
-  assert.equal((await bob.post("revoke_access", { code })).status, 404);
-  const { draft_id } = await agent("preview_meal", meal);
-  const receipt = await agent("save_meal", { draft_id });
+  const [{ id }] = (await alice("grants_list")).grants;
+  assert.equal((await bob.post("revoke_access", { id })).status, 404);
+  const { draft_id, operation_id } = await agent("preview_meal", meal);
+  const confirmed = { draft_id, confirmed: true };
+  await agent("save_meal", { draft_id }, true);
+  const receipt = await agent("save_meal", confirmed);
   assert.equal(receipt.status, "saved");
-  assert.deepEqual(await agent("save_meal", { draft_id }), receipt);
-  assert.equal((await agent("operation_status", { operation_id: draft_id })).meal_id, receipt.meal_id);
+  assert.deepEqual(await agent("save_meal", confirmed), receipt);
+  assert.equal((await agent("operation_status", { operation_id })).meal_id, receipt.meal_id);
   assert.equal((await agent("get_day", { date: range.ending })).total_kcal, 23 * 120.125);
   assert.equal((await alice("history", range)).days[0].count, 23);
   assert.equal((await bob("history", range)).days[0].count, 0);
-  await alice("revoke_access", { code });
-  await agent("connection_status", {}, true);
-  await agent("save_meal", { draft_id }, true);
+  await alice("revoke_access", { id });
+  await assert.rejects(agent("connection_status"), { code: 401 });
+  await assert.rejects(agent("save_meal", confirmed), { code: 401 });
   const logout = await fetch(origin + "/api/logout", { method: "POST", headers: alice.headers, body: "{}" });
   assert.equal(logout.status, 200);
   assert.equal(cookie(logout, "tracker-session"), "tracker-session=");

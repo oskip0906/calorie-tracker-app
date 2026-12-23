@@ -1,108 +1,79 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { execFileSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { fixture } from "../helpers.mjs";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createMealServer } from "../../dist/mcp/main.js";
 
 const meal = {
   label: "Lunch",
   occurred_at: "2026-03-08T12:30:00-04:00",
   notes: "Synthetic",
-  items: [
-    { food: "Soup", portion: "1 bowl", kcal: 90.125 },
-    { food: "Bread", portion: "1 slice", kcal: 30.375 },
-  ],
+  items: [{ food: "Soup", portion: "1 bowl", kcal: 90.125 }],
 };
-
-test("stdio pairing, correction, consent, retry, restart and revocation", async (t) => {
-  const { origin, signIn } = await fixture(t);
-  const browser = await signIn("alice");
-  await browser("profile_set", { timezone: "America/Toronto" });
-  const dir = await mkdtemp(join(tmpdir(), "meal-test-"));
-  const file = join(dir, "agent.json");
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  let approve = false,
-    prompts = 0;
-  async function launch(elicit) {
-    const client = new Client(
-      { name: "Test", version: "1" },
-      { capabilities: elicit ? { elicitation: { form: {} } } : {} },
-    );
-    if (elicit)
-      client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
-        assert.ok(params.message.includes("Soup"));
-        prompts++;
-        return approve ? { action: "accept", content: { confirm: true } } : { action: "decline" };
-      });
-    await client.connect(
-      new StdioClientTransport({
-        command: process.execPath,
-        args: [resolve("dist/mcp/main.js")],
-        env: {
-          CALORIE_TRACKER_AGENT_FILE: file,
-          CALORIE_TRACKER_URL: origin,
+const status = { status: "connected", timezone: "America/Toronto", expires_at: "2030-01-01T00:00:00Z" };
+test("stateless drafts require confirmation, bind to grant and preserve retry identity", async (t) => {
+  let failure = 0;
+  const saves = [];
+  const gateway = async (name, args) => {
+    if (name === "agent_save") {
+      saves.push(args);
+      if (failure) return { status: failure, body: {} };
+      return {
+        status: 200,
+        body: {
+          operation_id: args.operation_id,
+          status: "saved",
+          meal_id: "f0d3b9c7-2d35-4e13-a7fa-a4ac5f0f2b39",
+          saved_at: "2026-03-08T17:00:00Z",
         },
-      }),
-    );
+      };
+    }
+    if (name === "agent_operation_status")
+      return { status: 200, body: { operation_id: args.operation_id, status: "unknown" } };
+    throw Error("unexpected call");
+  };
+  async function open(token) {
+    const server = createMealServer(gateway, token, status);
+    const client = new Client({ name: "test", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(a), client.connect(b)]);
     t.after(() => client.close());
     return client;
   }
-  let client = await launch(true);
-  assert.equal((await client.listTools()).tools.length, 7);
-  async function tool(name, args = {}, fail = false) {
+  const alice = await open("alice"),
+    other = await open("other");
+  async function call(client, name, args, error = false) {
     const response = await client.callTool({ name, arguments: args });
-    assert.equal(!!response.isError, fail, name);
+    assert.equal(!!response.isError, error);
     return JSON.parse(response.content[0].text);
   }
-  const request = await tool("connect", { client_name: "Test" });
-  assert.ok(!("token" in request));
-  if (process.platform === "win32") {
-    const acl = execFileSync(join(process.env.SystemRoot, "System32", "icacls.exe"), [file], {
-      encoding: "utf8",
-    });
-    assert.ok(!acl.includes("(I)") && acl.includes("(F)"));
-  } else assert.equal((await stat(file)).mode & 0o777, 0o600);
-  const code = request.request_code;
-  assert.equal(request.link, origin + "/#connections/" + code);
-  assert.equal((await tool("connection_status")).status, "pending");
-  await tool("preview_meal", meal, true);
-  await browser("connection_request", { code, decision: "approve" });
-  assert.equal((await tool("connection_status")).timezone, "America/Toronto");
-  await tool("preview_meal", { ...meal, photo: "x" }, true);
-  const first = await tool("preview_meal", meal);
-  assert.equal(first.total_kcal, 120.5);
-  assert.ok(first.preview.includes("UTC-04:00"));
-  const revised = { ...meal, items: [meal.items[0]] };
-  const second = await tool("preview_meal", revised);
-  await tool("save_meal", { draft_id: first.draft_id }, true);
-  await tool("save_meal", { draft_id: second.draft_id });
+  assert.equal((await alice.listTools()).tools.length, 6);
+  await call(alice, "preview_meal", { ...meal, photo: "x" }, true);
+  const draft = await call(alice, "preview_meal", meal);
+  assert.equal(draft.total_kcal, 90.125);
+  assert.match(draft.preview, /Soup/);
+  await call(alice, "save_meal", { draft_id: draft.draft_id }, true);
+  await call(other, "save_meal", { draft_id: draft.draft_id, confirmed: true }, true);
+  await call(alice, "save_meal", { draft_id: draft.draft_id + "x", confirmed: true }, true);
+  failure = 502;
+  const uncertain = await call(alice, "save_meal", { draft_id: draft.draft_id, confirmed: true }, true);
+  assert.equal(uncertain.operation_id, draft.operation_id);
+  assert.match(uncertain.message, /operation_status/);
   assert.equal(
-    (await browser("history", { ending: "2026-03-08", week: false, cursor_time: null, cursor_id: null }))
-      .meals.length,
-    0,
+    (await call(alice, "operation_status", { operation_id: draft.operation_id })).status,
+    "unknown",
   );
-  approve = true;
-  const { draft_id } = await tool("preview_meal", revised);
-  const receipt = await tool("save_meal", { draft_id });
-  assert.equal(receipt.status, "saved");
-  assert.deepEqual(await tool("save_meal", { draft_id }), receipt);
-  assert.equal(prompts, 2);
-  await client.close();
-  client = await launch(false);
-  assert.equal((await tool("operation_status", { operation_id: draft_id })).status, "saved");
-  for (const name of ["get_day", "get_history"]) {
-    const data = await tool(name, { date: "2026-03-08" });
-    assert.equal(data.meals.length, 1);
-    assert.deepEqual(data.meals[0].items, revised.items);
-    assert.equal(data.total_kcal, 90.125);
-  }
-  const third = await tool("preview_meal", meal);
-  assert.equal((await tool("save_meal", { draft_id: third.draft_id })).status, "saved");
-  await browser("revoke_access", { code });
-  await tool("connection_status", {}, true);
+  failure = 429;
+  assert.match(
+    (await call(alice, "save_meal", { draft_id: draft.draft_id, confirmed: true }, true)).message,
+    /429/,
+  );
+  failure = 0;
+  const fresh = await open("alice");
+  assert.equal(
+    (await call(fresh, "save_meal", { draft_id: draft.draft_id, confirmed: true })).status,
+    "saved",
+  );
+  assert.ok(saves.every((s) => s.operation_id === draft.operation_id));
+  assert.deepEqual(saves.at(-1).meal, meal);
 });

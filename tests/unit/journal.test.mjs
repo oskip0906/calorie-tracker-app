@@ -16,7 +16,8 @@ const { makeDraft, occurrences, prepare } = await vite.ssrLoadModule("/src/web/d
 const { readPage, shift } = await vite.ssrLoadModule("/src/web/history.ts");
 const { Review } = await vite.ssrLoadModule("/src/web/ui.tsx");
 const { Editor } = await vite.ssrLoadModule("/src/web/Editor.tsx");
-const { pairing } = await vite.ssrLoadModule("/src/web/Access.tsx");
+const { captureAuthorization, authorizationTicket, clearAuthorization } =
+  await vite.ssrLoadModule("/src/web/Access.tsx");
 const { Consent } = await vite.ssrLoadModule("/src/web/Connections.tsx");
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
 
@@ -169,34 +170,63 @@ test("the editor validates Unicode length and decimal input at the first offendi
   assert.doesNotMatch(deletion, /type="submit"/);
 });
 
-test("only complete adapter request fragments survive sign-in", () => {
-  assert.equal(pairing.exec("#connections/ABC123DEF456")?.[1], "ABC123DEF456");
-  for (const hash of [
-    "#connections/ABC",
-    "#connections/ABC123DEF456/path",
-    "#connections/https://invalid",
-    "#connections/ABC123DEF45G",
-  ]) {
-    assert.equal(pairing.test(hash), false);
-  }
+test("authorization ticket is saved and removed from the fragment", () => {
+  const saved = new Map();
+  globalThis.sessionStorage = {
+    setItem: (key, value) => saved.set(key, value),
+    getItem: (key) => saved.get(key),
+    removeItem: (key) => saved.delete(key),
+  };
+  globalThis.location = { hash: "#authorize=abc.def_123", pathname: "/", search: "" };
+  let replaced;
+  globalThis.history = {
+    state: null,
+    replaceState: (_state, _title, path) => {
+      replaced = path;
+    },
+  };
+  captureAuthorization();
+  assert.equal(saved.get("authorization-ticket"), "abc.def_123");
+  assert.equal(replaced, "/");
+  location.hash = "";
+  assert.equal(authorizationTicket(), "abc.def_123");
+  location.search = "?signin=failed";
+  captureAuthorization();
+  assert.equal(authorizationTicket(), "");
+  location.search = "";
+  location.hash = "#authorize=new.ticket";
+  sessionStorage.setItem = () => {
+    throw Error("storage denied");
+  };
+  captureAuthorization();
+  assert.equal(authorizationTicket(), "new.ticket");
+  sessionStorage.removeItem = sessionStorage.getItem = sessionStorage.setItem;
+  clearAuthorization();
+  location.hash = "";
+  assert.equal(authorizationTicket(), "");
 });
 
-test("consent names the unverified agent, the full code, local expiry and only the three permitted actions", () => {
+test("consent names the unverified agent, the destination, local expiry and only the three permitted actions", () => {
   const pending = {
     client_name: "<b>Client</b>",
-    request_code: "ABC123DEF456",
+    redirect_uri: "https://agent.example/callback?x=1&y=2",
     expires_at: "2026-11-01T06:30:00Z",
   };
   const expiry = Date.parse(pending.expires_at);
   const props = { pending, zone, now: expiry - 1, online: true, busy: "" };
   const consent = render(Consent, props);
-  assert.match(consent, /&lt;b&gt;Client&lt;\/b&gt;.*Unverified.*ABC123DEF456/);
+  assert.match(
+    consent,
+    /&lt;b&gt;Client&lt;\/b&gt;.*Unverified.*https:\/\/agent.example\/callback\?x=1&amp;y=2/,
+  );
   assert.match(consent, /Nov 1, 2026 · 01:30:00 America\/Toronto \(UTC-05:00\)/);
   assert.deepEqual(
     [...consent.matchAll(/<li>([^<]+)<\/li>/g)].map((m) => m[1]),
     ["Read your meal history", "Create meals you confirm in the agent", "Check whether a meal was saved"],
   );
   assert.match(consent, /disabled="">Cancel request.*disabled="">Allow for 24 hours/);
+  assert.match(render(Consent, { ...props, busy: "cancel" }), /Canceling….*Allow for 24 hours/);
+  assert.match(render(Consent, { ...props, busy: "approve" }), /Cancel request.*Connecting…/);
   assert.doesNotMatch(consent, /type="submit"|Request expired|Reconnect to respond/);
   assert.match(render(Consent, { ...props, now: expiry }), /Request expired/);
   assert.match(render(Consent, { ...props, online: false }), /Reconnect to respond/);

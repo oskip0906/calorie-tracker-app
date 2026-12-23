@@ -41,15 +41,15 @@ const history = {
     has_more: z.boolean(),
   }),
 };
-const pairing = z.strictObject({ request_code: code, expires_at: instant });
-const request = pairing.extend({ client_name: plain() });
+const reference = z.strictObject({ request_code: code, expires_at: instant });
+const request = reference.extend({ client_name: plain() });
 const grant = request.extend({ approved_at: instant, revoked_at: instant.nullable() });
 const operation = z.strictObject({ operation_id: id });
 const receipt = operation.extend({ status: z.literal("saved"), meal_id: id, saved_at: instant });
 
 export type Operation = { input: z.ZodType; output: z.ZodType };
 
-export const browser = {
+const journal = {
   profile_get: { input: empty, output: z.strictObject({ timezone: timezone.nullable() }) },
   profile_set: { input: profile, output: profile },
   meal_create: { input: z.strictObject({ meal: mealSchema }), output: entry },
@@ -57,6 +57,11 @@ export const browser = {
   meal_update: { input: z.strictObject({ id, revision, meal: mealSchema }), output: entry },
   meal_delete: { input: z.strictObject({ id, revision }), output: ok },
   history,
+};
+
+// The gateway's grant references never cross the browser boundary.
+export const gatewayBrowser = {
+  ...journal,
   connection_request: {
     input: z.strictObject({ code, decision: z.enum(["review", "approve", "cancel"]) }),
     output: request,
@@ -65,8 +70,28 @@ export const browser = {
   revoke_access: { input: z.strictObject({ code }), output: ok },
 } satisfies Record<string, Operation>;
 
+const opaque = z.string().min(1).max(8192);
+const ticket = z.strictObject({ ticket: opaque });
+const redirect = z.strictObject({ redirect_uri: z.string() });
+export const browser = {
+  ...journal,
+  consent_review: {
+    input: ticket,
+    output: redirect.extend({ client_name: plain(), expires_at: instant }),
+  },
+  consent_decide: {
+    input: ticket.extend({ decision: z.enum(["approve", "cancel"]) }),
+    output: redirect,
+  },
+  grants_list: {
+    input: empty,
+    output: z.strictObject({ grants: z.array(grant.omit({ request_code: true }).extend({ id: opaque })) }),
+  },
+  revoke_access: { input: z.strictObject({ id: opaque }), output: ok },
+} satisfies Record<string, Operation>;
+
 export const agent = {
-  agent_request_access: { input: z.strictObject({ client_name: plain() }), output: pairing },
+  agent_request_access: { input: z.strictObject({ client_name: plain() }), output: reference },
   agent_status: {
     input: empty,
     output: z.discriminatedUnion("status", [
