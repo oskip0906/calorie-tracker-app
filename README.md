@@ -50,17 +50,20 @@ The open journal checks for new meals every 15 seconds and when you return to th
 ## Connect a chat agent
 
 1. Open **Agents** and choose **Copy link**. Paste the URL into your chat agent’s settings for a remote MCP server. Use Streamable HTTP and OAuth if asked. The URL is the same for everyone, for example `https://your-tracker.example/mcp`. It contains no credentials.
-2. Start the connection in the agent. Sign in to Calorie Tracker and set your time zone if prompted. Check the return address on **Review agent access**. The agent supplies its own unverified name. If you recognize the request, choose **Allow for 24 hours**.
+2. Start the connection in the agent. Sign in to Calorie Tracker and set your time zone if prompted. Check the return address on **Review agent access**. The agent supplies its own unverified name. If you recognize the request and want ongoing access, choose **Allow until revoked**.
 3. Send a meal photo to the agent in chat. Ask it to estimate each portion and show the meal, time and total. Correct any mistakes, then confirm to save. The tracker receives text and estimates. Photos stay with your chat provider.
 4. Check **Journal** on the meal’s local date. The open journal refreshes automatically.
 
-Each approval lasts up to **24 hours**. Reconnect with the same link and approve again when it expires. To disconnect sooner, find the agent by name and approval time in **Agents** and choose **Revoke access**. Wait for confirmation. If the result is uncertain, choose **Check agent access**. In-progress work may finish. Other grants and saved meals stay in place. Signing out leaves existing grants active.
+Ongoing access has no expiry. Your agent renews its credentials automatically, even after you sign out. Earlier approvals keep their original deadlines. Older pending requests and clients registered only for authorization codes still offer **Allow for 24 hours**. To switch, start a new connection with a client that supports refresh tokens and approve ongoing access.
+
+To disconnect, find the agent by name and approval time in **Agents** and choose **Revoke access**. Once confirmed, the connection disappears and can no longer renew. If the result is uncertain, choose **Check agent access**. In-progress work may finish. Other connections and saved meals stay in place.
 
 ### Client behavior
 
-Use a client with OAuth discovery, dynamic registration and authorization code flow with S256 PKCE. The only scope is `journal`. The agent can read meal history, create confirmed meals and check receipts. It cannot change your profile or edit or delete meals.
+Use a client with OAuth discovery, dynamic registration and authorization code flow with S256 PKCE. Request `journal` for access to meal history, confirmed meal creation and receipts. Refresh-capable clients can also request `offline_access` for automatic renewal. Neither scope allows profile changes, edits or deletions.
 
-- Call `connection_status` for the time zone and grant expiry. Use `get_day` or `get_history` with a local `date` in YYYY-MM-DD format. Pass `next_cursor` as `cursor` for another page. Restart paging if the version changes.
+- Register for `authorization_code` and `refresh_token`. Store the returned credentials securely. Renew with the same client, resource and authentication method, using one request at a time. Replace both tokens after each successful exchange. If the current refresh token is lost, reconnect and approve a new request.
+- Call `connection_status` for the time zone and grant expiry. An `expires_at` of `null` means access lasts until revoked. Use `get_day` or `get_history` with a local `date` in YYYY-MM-DD format. Pass `next_cursor` as `cursor` for another page. Restart paging if the version changes.
 - Call `preview_meal` with the complete meal, an explicit UTC offset and kcal for each portion as shown below.
 
 ```json
@@ -93,7 +96,11 @@ Use the server environment variables in [the example](.env.example). Never put t
 
 The server publishes protected resource metadata at `/.well-known/oauth-protected-resource/mcp` and authorization metadata at `/.well-known/oauth-authorization-server`. Clients register HTTPS callbacks or HTTP loopback callbacks. The registered redirect must match exactly. The browser keeps the pending request in tab storage through sign-in and setup. Only the signed-in browser can approve it. Google credentials stay within the existing sign-in and gateway flow.
 
-Each HTTP request uses an independent MCP server and checks the current grant with the gateway. The app seals client registrations, pending requests and OAuth credentials using a key derived from `SESSION_KEY`. Consent requests expire after four minutes and authorization codes after 90 seconds. A pending gateway record lasts five minutes, long enough to prevent replay of a declined request or an exchanged code across instances. The gateway’s request limits apply to exchanges too. MCP issues only an access token, valid until revocation or the original 24-hour deadline. Reconnect with the same URL for a new approval.
+Apply [the MCP connections migration](migrations/001_mcp_connections.sql) once to the tracker database before enabling ongoing connections. It adds a refresh table and triggers to the app schema. It leaves existing approvals unchanged and uses the existing gateway operations and settings. Keep the migration in place while any ongoing grants are active. Without it, a new approval falls back to the gateway’s 24-hour limit and the client receives no refresh token.
+
+Each HTTP request uses an independent MCP server and checks the current grant with the gateway. The app seals client registrations, pending requests and OAuth credentials using a key derived from `SESSION_KEY`. Consent requests expire after four minutes and authorization codes after 90 seconds. A five-minute gateway reservation prevents replay of a declined request or an exchanged code across instances. The gateway’s request limits apply to exchanges too.
+
+Ongoing grants require a new request and an explicit ongoing approval. They issue a 15-minute access token and a rotating refresh token bound to the registered client. The database stores a digest of the first refresh secret at approval and atomically replaces the current digest on each renewal. Spent tokens stay invalid after temporary records expire. Revocation removes the refresh record and blocks both tool access and renewal. Time-limited grants receive only an access token bounded by their original deadline.
 
 ### Session renewal
 

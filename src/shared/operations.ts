@@ -77,15 +77,21 @@ export const browser = {
   ...journal,
   consent_review: {
     input: ticket,
-    output: redirect.extend({ client_name: plain(), expires_at: instant }),
+    output: redirect.extend({ client_name: plain(), expires_at: instant, ongoing: z.boolean() }),
   },
   consent_decide: {
-    input: ticket.extend({ decision: z.enum(["approve", "cancel"]) }),
+    input: ticket.extend({ decision: z.enum(["approve", "approve_ongoing", "cancel"]) }),
     output: redirect,
   },
   grants_list: {
     input: empty,
-    output: z.strictObject({ grants: z.array(grant.omit({ request_code: true }).extend({ id: opaque })) }),
+    output: z.strictObject({
+      grants: z.array(grant.omit({ request_code: true }).extend({
+        id: opaque,
+        connection_id: opaque,
+        expires_at: instant.nullable(),
+      })),
+    }),
   },
   revoke_access: { input: z.strictObject({ id: opaque }), output: ok },
 } satisfies Record<string, Operation>;

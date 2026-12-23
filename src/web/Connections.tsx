@@ -15,15 +15,18 @@ import { clearAuthorization, providerName } from "./Access.js";
 import type { Theme } from "./appearance.js";
 import { Icon } from "./Icon.js";
 
-type AgentAction = "" | "approve" | "cancel" | "revoke";
+type Decision = "approve" | "approve_ongoing" | "cancel";
+type AgentAction = "" | Decision | "revoke";
 type Grant = {
   id: string;
+  connection_id: string;
   client_name: string;
   approved_at: string;
-  expires_at: string;
+  expires_at: string | null;
   revoked_at: string | null;
 };
-type Pending = Pick<Grant, "client_name" | "expires_at"> & { redirect_uri: string };
+type Pending = { client_name: string; expires_at: string; redirect_uri: string; ongoing: boolean };
+const connectionKey = (g: Grant) => g.connection_id ?? g.id;
 
 export function Consent({
   pending,
@@ -40,9 +43,11 @@ export function Consent({
   online: boolean;
   busy: AgentAction;
   close: () => void;
-  decide: (action: "cancel" | "approve") => void;
+  decide: (action: Decision) => void;
 }) {
   const expired = Date.parse(pending.expires_at) <= now;
+  const ongoing = pending.ongoing === true;
+  const approve = ongoing ? "approve_ongoing" : "approve";
   return (
     <Modal
       title="Review agent access"
@@ -60,9 +65,9 @@ export function Consent({
           <ConfirmButton
             className="primary"
             disabled={!!busy || !online || expired}
-            onClick={() => decide("approve")}
+            onClick={() => decide(approve)}
           >
-            {busy === "approve" ? "Connecting…" : "Allow for 24 hours"}
+            {busy === approve ? "Connecting…" : ongoing ? "Allow until revoked" : "Allow for 24 hours"}
           </ConfirmButton>
         </>
       }
@@ -79,7 +84,8 @@ export function Consent({
       </div>
       {!online && <Notice kind="warn">Reconnect to respond to this request.</Notice>}
       <hr className="rule" />
-      <h3>For the next 24 hours, this agent can</h3>
+      {ongoing && <p>Access renews automatically and lasts until you revoke it.</p>}
+      <h3>{ongoing ? "This agent can" : "For the next 24 hours, this agent can"}</h3>
       <ul className="steps">
         <li>Read your meal history</li>
         <li>Create meals you confirm in the agent</li>
@@ -114,6 +120,7 @@ export function Agents({
   const stale = listState === "stale";
   const listing = listState === "loading";
   const sequence = useRef(0);
+  const revoked = db.revokedConnections;
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<AgentAction>("");
@@ -126,9 +133,12 @@ export function Agents({
     if (id !== sequence.current) return;
     if (r.error) return setListState("stale");
     setNow(Date.now());
-    setGrants(r.data.grants);
+    for (const row of r.data.grants) if (row.revoked_at) revoked.add(connectionKey(row));
+    const visible = r.data.grants.filter((g) => !revoked.has(connectionKey(g)));
+    setGrants(visible);
+    setConfirm((g) => g && visible.find((row) => connectionKey(row) === connectionKey(g)));
     setListState("ready");
-  }, [db]);
+  }, [db, revoked]);
   useEffect(() => {
     if (online) void list();
     else setListState("stale");
@@ -136,12 +146,24 @@ export function Agents({
       sequence.current++;
     };
   }, [list, online]);
+  const hide = useCallback((key: string) => {
+    revoked.add(key);
+    setGrants((current) => current.filter((g) => connectionKey(g) !== key));
+    setConfirm((g) => (g && connectionKey(g) === key ? undefined : g));
+  }, [revoked]);
   useEffect(() => {
-    const expiries = grants.filter((g) => !g.revoked_at).map((g) => Date.parse(g.expires_at));
+    function receive(event: StorageEvent) {
+      if (event.key === "calorie-revoke" && event.newValue) hide(event.newValue);
+    }
+    window.addEventListener("storage", receive);
+    return () => window.removeEventListener("storage", receive);
+  }, [hide]);
+  useEffect(() => {
+    const expiries = grants.flatMap((g) => (g.expires_at ? [Date.parse(g.expires_at)] : []));
     if (pending) expiries.push(Date.parse(pending.expires_at));
     const next = Math.min(...expiries.filter((expiry) => expiry > now));
     if (!Number.isFinite(next)) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, next - Date.now()));
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(2147483647, Math.max(0, next - Date.now())));
     return () => clearTimeout(timer);
   }, [grants, pending, now]);
 
@@ -184,7 +206,7 @@ export function Agents({
     focus("copy-link");
   }
 
-  async function decide(decision: "approve" | "cancel") {
+  async function decide(decision: Decision) {
     if (busy || !pending || !online) return;
     if (Date.parse(pending.expires_at) <= Date.now()) return closeRequest();
     setBusy(decision);
@@ -219,17 +241,24 @@ export function Agents({
     const r = await db.rpc("revoke_access", { id: confirm.id });
     setBusy("");
     setConfirm(undefined);
-    if (r.error) return uncertain("Revocation unconfirmed. Check agent access.");
+    if (!r.data?.ok) return uncertain("Revocation unconfirmed. Check agent access.");
+    hide(connectionKey(confirm));
+    try {
+      // Notify other tabs with the opaque row key only, never a revoke handle.
+      if (confirm.connection_id) {
+        localStorage.setItem("calorie-revoke", confirm.connection_id);
+        localStorage.removeItem("calorie-revoke");
+      }
+    } catch {
+      // With storage disabled, other tabs see the change on the next list read.
+    }
     setMessage("Access revoked. Saved meals stay in your journal.");
     await list();
     focus("check-grants");
   }
   const locked = !!busy || !online;
-  const sorted = [...grants].sort(
-    (a, b) =>
-      Number(!!a.revoked_at || Date.parse(a.expires_at) <= now) -
-      Number(!!b.revoked_at || Date.parse(b.expires_at) <= now),
-  );
+  const expired = (g: Grant) => g.expires_at !== null && Date.parse(g.expires_at) <= now;
+  const sorted = [...grants].sort((a, b) => Number(expired(a)) - Number(expired(b)));
   return (
     <>
       <Heading>Agents</Heading>
@@ -284,10 +313,10 @@ export function Agents({
           </div>
           <ol className="steps">
             <li>In your chat agent, add a remote MCP server and paste the link.</li>
-            <li>Sign in to Calorie Tracker and approve access for 24 hours.</li>
+            <li>Sign in to Calorie Tracker and review the access request.</li>
             <li>Send a meal photo in chat. Check the estimate and confirm to save it to your journal.</li>
           </ol>
-          <p className="small">Photos stay in chat. When access expires, reconnect with the same link.</p>
+          <p className="small">Photos stay in chat. You can revoke access here at any time.</p>
         </section>
         <section className="panel stack" aria-busy={listing}>
           <div className="between">
@@ -309,17 +338,13 @@ export function Agents({
           </div>
           {listing && <p className="small">Checking agent access…</p>}
           {stale && <p className="small">Agent access may be out of date. Check agent access to refresh.</p>}
-          {listState === "ready" && !sorted.some((g) => !g.revoked_at && Date.parse(g.expires_at) > now) && (
+          {listState === "ready" && sorted.every(expired) && (
             <p>No agents connected.</p>
           )}
           {sorted.map((g) => {
-            const state = g.revoked_at
-              ? "Revoked"
-              : Date.parse(g.expires_at) <= now
-                ? "Expired"
-                : "Connected";
+            const state = expired(g) ? "Expired" : "Connected";
             return (
-              <article className="record stack" key={g.id}>
+              <article className="record stack" key={connectionKey(g)}>
                 <div className="between">
                   <h3>{g.client_name}</h3>
                   <span className="flag">
@@ -331,7 +356,9 @@ export function Agents({
                 <div className="stack tight">
                   <p className="small">Approved {stamp(g.approved_at, zone)}</p>
                   <p className="small">
-                    {state === "Connected" ? "Expires" : "Original expiry"} {stamp(g.expires_at, zone)}
+                    {g.expires_at === null
+                      ? "Access lasts until you revoke it."
+                      : `${state === "Connected" ? "Expires" : "Original expiry"} ${stamp(g.expires_at, zone)}`}
                   </p>
                 </div>
                 {state === "Connected" && (
@@ -500,7 +527,7 @@ export function Settings({
             <h2>Account</h2>
             <p>Signed in with {providerName()}</p>
             <p className="muted">
-              Signing out leaves connected agents active until their access expires or you revoke it.
+              Signing out leaves connected agents active. Go to Agents to revoke access.
             </p>
             <div className="row">
               <button className="soft" onClick={agents}>

@@ -62,10 +62,14 @@ function history(body, timezone, entries) {
   };
 }
 
-export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, now = Date.now, limits = {} }) {
+export function createGateway({
+  clientId, clientSecret, appKey, verifyIdentity, now = Date.now, limits = {}, migrated = true,
+}) {
   const app = express();
   const accounts = new Map();
   const grants = new Map();
+  // Model the migration's current digest independently of pending requests.
+  const refresh = new Map();
   const attempts = [];
   let pending = 0;
 
@@ -74,12 +78,21 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
     while (attempts.length && attempts[0] <= time - 60000) attempts.shift();
     if (attempts.length >= 60 || grants.size >= 1000) fail(429);
     attempts.push(time);
+    const rotation = migrated && /^MR2:([a-f0-9]{10}):([a-f0-9]{64})$/.exec(name);
+    if (rotation && key.startsWith(rotation[1])) {
+      const grant = refresh.get(key);
+      const next = rotation[2];
+      if (!grant || refresh.has(next)) fail(409);
+      refresh.delete(key);
+      refresh.set(next, grant);
+      grant.current = next;
+    }
     let code;
     do {
       code = randomBytes(6).toString("hex").toUpperCase();
     } while ([...grants.values()].some((grant) => grant.code === code));
     const expires = time + 5 * 60000;
-    grants.set(key, { code, name, expires });
+    grants.set(key, { key, code, name, expires });
     return { request_code: code, expires_at: iso(expires) };
   }
 
@@ -162,9 +175,18 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
         const grant = [...grants.values()].find((g) => g.code === body.code);
         if (!grant || grant.owner || grant.canceled) fail(404);
         if (body.decision === "approve") {
+          const approval = migrated && /^M2:([a-f0-9]{10}):([a-f0-9]{64}):(.+)$/.exec(grant.name);
+          if (approval && grant.key.startsWith(approval[1])) {
+            if (refresh.has(approval[2])) fail(409);
+            grant.name = approval[3];
+            grant.current = approval[2];
+            refresh.set(grant.current, grant);
+            grant.expires = Date.parse("9999-12-31T23:59:59.000Z");
+          } else {
+            grant.expires = time + 86400000;
+          }
           grant.owner = owner;
           grant.approved = time;
-          grant.expires = time + 86400000;
         } else if (body.decision === "cancel") grant.canceled = true;
         return { request_code: grant.code, client_name: grant.name, expires_at: iso(grant.expires) };
       }
@@ -188,6 +210,8 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
         const grant = [...grants.values()].find((g) => g.code === body.code && g.owner === owner);
         if (!grant) fail(404);
         grant.revoked ??= time;
+        if (grant.current) refresh.delete(grant.current);
+        delete grant.current;
         return { ok: true };
       }
       case "agent_save":

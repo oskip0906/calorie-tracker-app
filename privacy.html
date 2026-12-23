@@ -28,7 +28,9 @@
         <h2>Your journal</h2>
         <p>
           We store your account ID, time zone, meals, notes and records of agent connections.
-          An agent you approve can read your history and add meals for up to 24 hours.
+          An agent you approve can read your history and add meals you confirm. If you choose
+          <strong>Allow until revoked</strong>, access renews automatically until you revoke it,
+          even after you sign out. Earlier time-limited approvals keep their original end dates.
         </p>
         <p>
           Requests pass through Vercel and Cloudflare to a private database on the app owner’s computer.
@@ -44,6 +46,8 @@
         </p>
         <p>
           In <strong>Agents</strong>, choose <strong>Revoke access</strong> to disconnect an agent.
+          This stops renewal and removes the agent from the list. We keep the connection record and
+          any saved meals. An action already in progress may finish.
           You can’t delete your whole account in the app.
         </p>
       </section>

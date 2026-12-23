@@ -11,6 +11,7 @@ export async function beginRemote(
   origin,
   method = "none",
   redirectUrl = "http://127.0.0.1:46991/callback",
+  grantTypes = ["authorization_code", "refresh_token"],
 ) {
   const state = randomUUID();
   const saved = {};
@@ -19,7 +20,7 @@ export async function beginRemote(
     clientMetadata: {
       redirect_uris: [redirectUrl],
       client_name: "Test client",
-      grant_types: ["authorization_code", "refresh_token"],
+      grant_types: grantTypes,
       response_types: ["code"],
       token_endpoint_auth_method: method,
     },
@@ -57,7 +58,8 @@ export async function beginRemote(
     const review = await db("consent_review", { ticket });
     assert.equal(review.client_name, authProvider.clientMetadata.client_name);
     assert.equal(review.redirect_uri, redirectUrl);
-    const { redirect_uri } = await db("consent_decide", { ticket, decision: "approve" });
+    const decision = review.ongoing ? "approve_ongoing" : "approve";
+    const { redirect_uri } = await db("consent_decide", { ticket, decision });
     const callback = new URL(redirect_uri);
     assert.equal(callback.searchParams.get("state"), state);
     assert.equal(callback.origin, new URL(redirectUrl).origin);
@@ -67,14 +69,15 @@ export async function beginRemote(
     await transport.finishAuth(code);
     return connectRemote(t, origin, saved.tokens.access_token);
   }
-  return { ticket, state, saved, approve, finish };
+  return { ticket, state, saved, approve, finish, authProvider };
 }
 
-export async function connectRemote(t, origin, token) {
+export async function connectRemote(t, origin, credential) {
   const client = new Client({ name: "Test agent", version: "1" });
-  const transport = new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
-    requestInit: { headers: { Authorization: "Bearer " + token } },
-  });
+  const options = typeof credential === "string"
+    ? { requestInit: { headers: { Authorization: "Bearer " + credential } } }
+    : { authProvider: credential };
+  const transport = new StreamableHTTPClientTransport(new URL(origin + "/mcp"), options);
   await client.connect(transport);
   t.after(() => client.close());
   assert.equal(transport.sessionId, undefined);

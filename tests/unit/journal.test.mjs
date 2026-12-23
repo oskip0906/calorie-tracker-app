@@ -208,6 +208,7 @@ test("authorization ticket is saved and removed from the fragment", () => {
 
 test("consent names the unverified agent, the destination, local expiry and only the three permitted actions", () => {
   const pending = {
+    ongoing: false,
     client_name: "<b>Client</b>",
     redirect_uri: "https://agent.example/callback?x=1&y=2",
     expires_at: "2026-11-01T06:30:00Z",
@@ -230,4 +231,9 @@ test("consent names the unverified agent, the destination, local expiry and only
   assert.doesNotMatch(consent, /type="submit"|Request expired|Reconnect to respond/);
   assert.match(render(Consent, { ...props, now: expiry }), /Request expired/);
   assert.match(render(Consent, { ...props, online: false }), /Reconnect to respond/);
+  const ongoing = { ...props, pending: { ...pending, ongoing: true } };
+  assert.match(render(Consent, ongoing), /Allow until revoked/);
+  assert.match(render(Consent, ongoing), /Access renews automatically and lasts until you revoke it/);
+  assert.doesNotMatch(render(Consent, ongoing), /For the next 24 hours|Allow for 24 hours/);
+  assert.match(render(Consent, { ...ongoing, busy: "approve_ongoing" }), /Connecting…/);
 });

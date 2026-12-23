@@ -406,7 +406,7 @@ test("limited approval leaves no grant and tells the person how to retry", async
   blocked.add("connection_request");
   const flow = await beginRemote(t, origin);
   await send("Page.navigate", { url: flow.saved.url.href });
-  await until(`${action}?.textContent === "Allow for 24 hours" && !${action}.disabled`);
+  await until(`${action}?.textContent === "Allow until revoked" && !${action}.disabled`);
   await run(`${action}.click()`);
   await checkLimit(run, until, /Access wasn’t granted/);
   assert.ok(await run("!!document.querySelector('dialog[open] [role=alert]')"));
@@ -436,6 +436,68 @@ test("cancel clears the pending ticket and a failed revocation shows a recovery 
   );
   await click(await point("Check agent access"));
   await until("!document.querySelector('dialog') && document.querySelector('article button:enabled')");
+});
+
+test("revoked connections stay hidden across stale and failed refreshes", async (t) => {
+  const { run, until, point, click } = await journal(t, 390);
+  await run(`(() => {
+    const original = window.fetch;
+    const base = { client_name: "Same name", approved_at: "2026-01-01T00:00:00Z", revoked_at: null };
+    window.testGrants = [
+      { ...base, id: "random-a", connection_id: "a", expires_at: null },
+      { ...base, id: "random-b", connection_id: "b", expires_at: "2099-01-01T00:00:00Z" },
+      { ...base, id: "random-c", connection_id: "c", expires_at: "2020-01-01T00:00:00Z" },
+      { ...base, id: "random-d", connection_id: "d", expires_at: null, revoked_at: "2026-01-02T00:00:00Z" },
+    ];
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/grants_list')) {
+        if (window.failGrants) return Promise.resolve(new Response('{}', { status: 500 }));
+        const grants = window.testGrants.map(g => ({ ...g, id: crypto.randomUUID() }));
+        return Promise.resolve(Response.json({ grants }));
+      }
+      if (String(url).endsWith('/revoke_access')) {
+        window.failGrants = true;
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      return original(url, options);
+    };
+  })()`);
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelectorAll('article.record').length === 3");
+  assert.ok(await run("document.body.innerText.includes('Access lasts until you revoke it.')"));
+  assert.ok(await run("document.body.innerText.includes('Expired')"));
+  await run("document.querySelector('article.record button').click()");
+  await click(await point("Revoke access"));
+  await until("document.body.innerText.includes('Access revoked.')");
+  await until("document.body.innerText.includes('Agent access may be out of date')");
+  assert.equal(await run("document.querySelectorAll('article.record button').length"), 1);
+  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+  await run("window.failGrants = false; document.querySelector('#check-grants').click()");
+  await until("document.querySelector('#check-grants:enabled')");
+  assert.equal(await run("document.body.innerText.includes('Access lasts until you revoke it.')"), false);
+  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+  await run("document.querySelector('#nav-settings').click()");
+  await until("document.querySelector('#zone')");
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('#check-grants:enabled')");
+  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+});
+
+test("a confirmed revoke removes the agent and its open dialog in another tab", async (t) => {
+  const { origin, db, run, until, send, point, click } = await journal(t, 1280);
+  await remote(t, origin, db);
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('article.record button:enabled')");
+  await send("Runtime.evaluate", { expression: "window.peer = window.open('/#agents')", userGesture: true });
+  const other = "window.peer.document";
+  await until(`${other}.querySelector('article.record button:enabled')`);
+  await run(`${other}.querySelector('article.record button').click()`);
+  await until(`${other}.querySelector('dialog[open]')`);
+  await run("document.querySelector('article.record button').click()");
+  await click(await point("Revoke access"));
+  await until("document.body.innerText.includes('Access revoked.')");
+  await until(`${other}.body.innerText.includes('No agents connected.') && !${other}.querySelector('dialog')`);
+  assert.equal(await run(`${other}.body.innerText.includes('Test client')`), false);
 });
 
 test("copy link offers feedback and a selected fallback on mobile", async (t) => {
@@ -477,7 +539,7 @@ test("authorization survives sign-in and setup, requires a fresh decision and ca
   assert.ok(await run("document.querySelector('dialog').innerText.includes('/privacy.html')"));
   const point = actionPoint(run, until);
   assert.equal(await run("document.querySelectorAll('dialog .actions button:disabled').length"), 2);
-  const allow = await point("Allow for 24 hours");
+  const allow = await point("Allow until revoked");
   await send("Network.enable");
   const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
   await send("Network.emulateNetworkConditions", { ...network, offline: true });
@@ -500,6 +562,8 @@ test("authorization survives sign-in and setup, requires a fresh decision and ca
   assert.equal(await run(`${action}.disabled`), true);
   await click(await point("Revoke access"));
   await until("document.body.innerText.includes('Access revoked.')");
+  await until("document.body.innerText.includes('No agents connected.')");
+  assert.equal(await run("document.body.innerText.includes('Test client')"), false);
   await assert.rejects(agent("connection_status"), { code: 401 });
 });
 

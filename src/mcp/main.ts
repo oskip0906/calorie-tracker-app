@@ -14,7 +14,7 @@ const query = z.strictObject({
 });
 const maxDraft = 120000;
 const tools = {
-  connection_status: ["Check connection expiry and account time zone.", z.strictObject({})],
+  connection_status: ["Check the account time zone and connection expiry. A null expiry means until revoked.", z.strictObject({})],
   preview_meal: [
     "Estimate food and portions from the chat. Submit text only with kcal for each portion and an ISO timestamp with offset. Show the full preview including the total. Ask for explicit confirmation. Preview corrections again.",
     mealSchema,
@@ -48,7 +48,7 @@ function summary(meal: Meal, zone: string) {
 export function createMealServer(
   gateway: ReturnType<typeof createGatewayClient>,
   agentToken: string,
-  status: { timezone: string; expires_at: string; status: "connected" },
+  status: { timezone: string; expires_at: string | null; status: "connected" },
 ) {
   const server = new Server(
     { name: "calorie-tracker", version: "1.0.0" },
