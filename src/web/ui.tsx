@@ -11,7 +11,6 @@ export function focus(id: string) {
 
 export function Heading({ children, right }: { children: string; right?: ReactNode }) {
   useLayoutEffect(() => {
-    document.title = children + " · Calorie Tracker";
     document.getElementById("heading")?.focus({ preventScroll: true });
   }, [children]);
   return (

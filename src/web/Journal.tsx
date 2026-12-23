@@ -327,7 +327,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         });
       setOutcome({
         text,
-        moved: saved && (saved.day !== day || week) ? saved.day : "",
+        moved: saved && saved.day !== day ? saved.day : "",
         warning: !!inspectDay,
       });
     });
@@ -464,11 +464,11 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                     />
                   )}
                 </Summary>
-                <div className="week stack">
-                  {week && <DailyEstimates data={data} open={open} />}
+                {week ? (
+                  <DailyEstimates data={data} open={open} />
+                ) : (
                   <MealList
                     data={data}
-                    week={week}
                     disabled={disabled}
                     expanded={expanded}
                     toggle={(id, show) =>
@@ -478,7 +478,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                     more={() => void load({ previous: data })}
                     agents={() => go("agents")}
                   />
-                </div>
+                )}
               </div>
             )}
           </div>
