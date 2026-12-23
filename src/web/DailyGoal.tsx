@@ -12,20 +12,30 @@ export function DailyGoal({
   edit,
   retry,
 }: {
-  goal: Goal | null;
+  goal: Goal | null | undefined;
   total: number | null;
   disabled: boolean;
   edit: (goal: Goal) => void;
   retry: () => void;
 }) {
-  if (!goal)
+  if (goal === undefined)
     return (
-      <Notice kind="warn">
-        Daily goal unavailable.
-        <button disabled={disabled} onClick={retry}>
-          Retry
-        </button>
-      </Notice>
+      <section className="panel goal" aria-label="Daily goal" aria-busy="true">
+        <h3>Daily goal</h3>
+        <p className="small">Loading…</p>
+        <div className="skeleton" aria-hidden="true" />
+      </section>
+    );
+  if (goal === null)
+    return (
+      <div className="goal">
+        <Notice kind="warn">
+          Daily goal unavailable.
+          <button disabled={disabled} onClick={retry}>
+            Retry
+          </button>
+        </Notice>
+      </div>
     );
   const progress = goal.kcal && dailyProgress(goal.kcal, total);
   return (
@@ -47,6 +57,9 @@ export function DailyGoal({
         </button>
       </div>
       <div role="status" aria-atomic="true">
+        {!progress && (
+          <p className="small goal-hint">Set a goal to see how many calories you have left each day.</p>
+        )}
         {progress && (
           <>
             <progress

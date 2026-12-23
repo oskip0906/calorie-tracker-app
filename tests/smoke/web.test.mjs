@@ -3,6 +3,78 @@ import assert from "node:assert/strict";
 import { createClient, getSession } from "../../dist/web/api.js";
 import { fixture } from "../helpers.mjs";
 
+test("journal reuse is bounded by age, capacity, login, and observed period changes", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let active = true;
+  const client = (csrf) =>
+    createClient(
+      { csrf, expires_at: new Date(now + 60000).toISOString() },
+      () => active,
+      () => {},
+    ).journal;
+  const alice = client("alice");
+  const bob = client("bob");
+  const day = "2026-01-07";
+  const page = {
+    timezone: "UTC",
+    version: "one",
+    days: [{ day, count: 1, total_kcal: 200 }],
+    meals: [{ day, id: "toast", revision: 1 }],
+  };
+  for (let i = 1; i <= 7; i++) alice.remember("2026-01-0" + i, false, page, now);
+  assert.equal(alice.page("2026-01-01", false), undefined);
+  assert.equal(alice.page(day, false).data, page);
+  assert.equal(alice.page(day, true), undefined);
+  assert.equal(bob.page(day, false), undefined);
+  const edited = { ...page, version: "week", meals: [{ ...page.meals[0], revision: 2 }] };
+  alice.remember(day, true, edited, now);
+  assert.equal(alice.page(day, false), undefined);
+  alice.remember(day, false, { ...edited, timezone: "Asia/Tokyo" }, now);
+  assert.equal(alice.page(day, true), undefined);
+  now += 9999;
+  assert.ok(alice.page(day, false));
+  now++;
+  assert.equal(alice.page(day, false), undefined);
+  alice.remember(day, false, page, now);
+  active = false;
+  assert.equal(alice.page(day, false), undefined);
+});
+
+test("journal reads coalesce goals, drop failures and fence late replies across writes", async (t) => {
+  const db = createClient(
+    { csrf: "one", expires_at: new Date(Date.now() + 60000).toISOString() },
+    () => true,
+    () => {},
+  );
+  const { journal } = db;
+  let calls = 0;
+  let release;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (!url.endsWith("/goal_get")) throw Error("write response lost");
+    calls++;
+    if (calls === 1) return Response.json({}, { status: 503 });
+    return new Promise((resolve) => {
+      release = () => resolve(Response.json({ kcal: 500, version: "old" }));
+    });
+  });
+  assert.equal(await journal.goal(), null);
+  const first = journal.goal();
+  const second = journal.goal();
+  assert.equal(calls, 2);
+  await db.rpc("goal_set", {});
+  const saved = { kcal: 1000, version: "new" };
+  journal.saved(saved);
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(await journal.goal(), saved);
+  for (const op of ["meal_create", "meal_update", "meal_delete", "profile_set"]) {
+    journal.remember("day", true, { days: [] }, Date.now());
+    assert.equal((await db.rpc(op, {})).status, 0);
+    assert.equal(journal.page("day", true), undefined);
+  }
+});
+
 test("session expiry, access denial and explicit sign-out have distinct exits", async (t) => {
   const session = { csrf: "test", expires_at: new Date(Date.now() + 60000).toISOString() };
   const exits = [];
