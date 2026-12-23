@@ -1,5 +1,5 @@
 import type { Settings } from "./config.js";
-import { agent, browser, type Operation } from "../shared/operations.js";
+import { agent, gatewayBrowser, type Operation } from "../shared/operations.js";
 import { inputLimit, profileFull, readJson } from "../shared/http.js";
 
 type Credential = { idToken: string } | { agentToken: string };
@@ -22,7 +22,7 @@ function rejected(status: number): Reply {
 export function createGatewayClient(config: Settings) {
   let pending = 0;
   return async (name: string, payload: unknown, credential: Credential): Promise<Reply> => {
-    const operations: Record<string, Operation> = "idToken" in credential ? browser : agent;
+    const operations: Record<string, Operation> = "idToken" in credential ? gatewayBrowser : agent;
     if (!Object.hasOwn(operations, name)) return rejected(404);
     const operation = operations[name]!;
     const input = operation.input.safeParse(payload);

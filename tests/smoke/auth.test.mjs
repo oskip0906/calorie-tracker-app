@@ -122,7 +122,7 @@ test("session cookies, same-origin JSON, CSRF and browser/agent separation", asy
   }
   for (const op of ["agent_save", "constructor", "__proto__", "sql"])
     assert.equal((await post("browser/" + op)).status, 404);
-  assert.equal((await post("agent/agent_status", { "X-Agent-Token": "a".repeat(64) })).status, 401);
+  assert.equal((await post("agent/agent_status", { "X-Agent-Token": "a".repeat(64) })).status, 404);
   assert.equal(
     (await post("agent/profile_get", { Cookie: "", Origin: "", "X-Agent-Token": "a".repeat(64) })).status,
     404,

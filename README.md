@@ -13,7 +13,7 @@ npm start
 
 Open [Calorie Tracker](http://127.0.0.1:3000), choose **Continue with local sign-in**, then select Alice or Bob. Confirm your time zone. Each account starts with its own empty journal. To switch accounts, open **Settings** and choose **Sign out**.
 
-**Use made-up data only.** Anyone on this computer can choose either demo account. The demo runs a local sign-in provider and gateway on loopback. It needs no credentials or database. Ctrl+C stops the demo and clears its in-memory accounts, meals and grants. The MCP adapter’s token file stays on disk. That token no longer works after the demo stops.
+**Use made-up data only.** Anyone on this computer can choose either demo account. The demo runs a local sign-in provider and gateway on loopback. It needs no credentials or database. Ctrl+C stops the demo and clears its in-memory accounts, meals and grants.
 
 If port 3000 is in use (`EADDRINUSE`), choose another port. In PowerShell, run the following commands.
 
@@ -22,7 +22,7 @@ $env:PORT = "3123"
 npm start
 ```
 
-On macOS or Linux, run `PORT=3123 npm start`. Open [the app on port 3123](http://127.0.0.1:3123) and set `CALORIE_TRACKER_URL=http://127.0.0.1:3123` in your MCP client’s environment. Use the same address in both places.
+On macOS or Linux, run `PORT=3123 npm start`. Open [the app on port 3123](http://127.0.0.1:3123). A local MCP client can connect to `http://127.0.0.1:3123/mcp`. Cloud agents need the public HTTPS address.
 
 ## When the app is full
 
@@ -43,21 +43,25 @@ If a save or edit is refused (HTTP 429), the app may be busy or a meal, edit or 
 
 **Journal** shows the newest meal first. The ≈ symbol marks an estimate. Each total uses the stored decimals and rounds once for display, so rounded items may not add up to the displayed total. **History** shows seven local dates ending on your selected day. Use the arrows to move one week or open a date in the table. **No entries** means nothing was recorded. A recorded zero appears as 0. Totals include meals beyond **Load more**.
 
-Use **Refresh** after another device or agent saves a meal. You can also open the date picker and choose **Apply** with the same date selected. Offline changes are never queued. If a save is unconfirmed, check the journal or the current meal before trying again. If the app confirms a save but the refresh fails, retry the refresh. If someone else changed the meal, compare both versions and review the current entry before editing or deleting it.
+The open journal checks for new meals every 15 seconds and when you return to the tab. Automatic checks pause while you edit a meal. Choose **Refresh** to check immediately. You can also open the date picker and choose **Apply** with the same date selected. Offline changes are never queued. If a save is unconfirmed, check the journal or the current meal before trying again. If the app confirms a save but the refresh fails, retry the refresh. If someone else changed the meal, compare both versions and review the current entry before editing or deleting it.
 
 **Settings** controls the time zone for all devices. Switching zones regroups the same saved instants. During a clock change, choose an offset for a repeated time or another time for a skipped hour. For appearance, choose **System**, **Light** or **Dark**. The header button switches between light and dark. This preference stays in your browser.
 
-## Connect an MCP client
+## Connect a chat agent
 
-Keep the app running. After the build, configure the client to run `node dist/mcp/main.js` in this directory, or pass the absolute path to the script. For npm use `npm run --silent mcp` so stdout carries only protocol messages.
+1. Open **Agents** and choose **Copy link**. Paste the URL into your chat agent’s settings for a remote MCP server. Use Streamable HTTP and OAuth if asked. The URL is the same for everyone, for example `https://your-tracker.example/mcp`. It contains no credentials.
+2. Start the connection in the agent. Sign in to Calorie Tracker and set your time zone if prompted. Check the return address on **Review agent access**. The agent supplies its own unverified name. If you recognize the request, choose **Allow for 24 hours**.
+3. Send a meal photo to the agent in chat. Ask it to estimate each portion and show the meal, time and total. Correct any mistakes, then confirm to save. The tracker receives text and estimates. Photos stay with your chat provider.
+4. Check **Journal** on the meal’s local date. The open journal refreshes automatically.
 
-If your client mentions **Connections**, open **Agents**. To refresh **Today**, open **Journal**, select today’s date and choose **Apply**. This reloads the meals even if you were already looking at today.
+Each approval lasts up to **24 hours**. Reconnect with the same link and approve again when it expires. To disconnect sooner, find the agent by name and approval time in **Agents** and choose **Revoke access**. Wait for confirmation. If the result is uncertain, choose **Check agent access**. In-progress work may finish. Other grants and saved meals stay in place. Signing out leaves existing grants active.
 
-The adapter defaults to `http://127.0.0.1:3000`. For a hosted app set `CALORIE_TRACKER_URL` to its HTTPS origin. The adapter stores its token and app address in a user-only file at `~/.calorie-tracker/agent.json`. Keep it private. Set `CALORIE_TRACKER_AGENT_FILE` to a separate path for each independent client. Reconnecting replaces the file. Revoking a grant or stopping the demo leaves the file on disk.
+### Client behavior
 
-1. Call `connect` with a `client_name`. Open the pairing link or paste the 12-character code in **Agents** and choose **Review request** within five minutes. Check the entire code. The agent supplies its own unverified name. Closing the review leaves the request pending. **Cancel request** consumes the code.
-2. Choose **Allow for 24 hours** to let the agent read history, create meals you confirm in the agent and check save status. Use `connection_status` to check approval and the account time zone. The agent can’t change your profile, edit meals or delete them.
-3. Call `preview_meal` with the complete record. Include an explicit UTC offset as in this example.
+Use a client with OAuth discovery, dynamic registration and authorization code flow with S256 PKCE. The only scope is `journal`. The agent can read meal history, create confirmed meals and check receipts. It cannot change your profile or edit or delete meals.
+
+- Call `connection_status` for the time zone and grant expiry. Use `get_day` or `get_history` with a local `date` in YYYY-MM-DD format. Pass `next_cursor` as `cursor` for another page. Restart paging if the version changes.
+- Call `preview_meal` with the complete meal, an explicit UTC offset and kcal for each portion as shown below.
 
 ```json
 {
@@ -68,27 +72,28 @@ The adapter defaults to `http://127.0.0.1:3000`. For a hosted app set `CALORIE_T
 }
 ```
 
-4. Show the person the full preview. Corrections require a fresh preview. Only after explicit confirmation call `save_meal` with the latest `draft_id`. Drafts live only in the running adapter.
-5. If a response is lost or a save returns HTTP 429, call `operation_status` with the draft ID as `operation_id` before retrying. A 429 is an error. Only a successful `saved` receipt with the matching operation ID confirms a save. An identical retry returns the original receipt, even after deletion.
-6. Use `get_day` or `get_history` with a local `date` in YYYY-MM-DD format. Pass `next_cursor` as `cursor` for more meals. Restart paging if the version changes.
-
-With form elicitation the person must accept the confirmation form. Declining or closing the form discards the draft. Set the client timeout longer than five minutes. If the request times out or the client cancels while waiting for confirmation, nothing is saved and you can try the same draft again. Once a save starts, cancellation cannot stop it. Without elicitation the client is responsible for getting explicit human confirmation.
-
-In **Agents**, use **Revoke access** to disconnect one agent. Wait for confirmation. Work in progress may finish, and other grants and saved meals stay in place. If the result is uncertain, choose **Check agent access**. Signing out leaves existing grants active.
+- Show the full preview. The client must obtain explicit human confirmation in chat. Only then call `save_meal` with the returned `draft_id` and `confirmed: true`. Each signed draft is bound to that grant and lasts five minutes. Corrections require a new preview and confirmation. Keep draft IDs private because they include the meal.
+- If a response is lost or a save returns HTTP 429, call `operation_status` with the preview’s `operation_id` before retrying the same draft. Only a successful `saved` receipt with the matching operation ID confirms a save. An identical retry returns the original receipt, even after deletion. Check the journal before replacing an expired draft whose save was uncertain.
 
 ## Hosted configuration
 
-Run `npm run build` to compile the server and build the journal. Vercel serves Vite's `public/` directory directly. Only `/api/(.*)` is rewritten to `/api/index`. The single function in `api/index.js` exports the compiled Express app directly so it receives the original path and query and parses JSON with the app's size limit. The function builder runs `npm run vercel-build` to generate `dist/index.js` and its imports before dependency tracing, even when built separately from the journal.
+Run `npm run build` to compile the server and build the journal. Vercel serves Vite's `public/` directory directly. The API, `/mcp`, `/oauth/register`, `/oauth/authorize`, `/oauth/token` and the OAuth discovery paths in `vercel.json` route to `/api/index`. The single function in `api/index.js` exports the compiled Express app directly so it receives the original path and query and parses bounded JSON and OAuth form bodies. The function builder runs `npm run vercel-build` to generate `dist/index.js` and its imports before dependency tracing, even when built separately from the journal.
 
 Without server settings, known API routes return HTTP 500 with `{"error":"unavailable"}`. Unknown API paths return HTTP 404 with `{"error":"not_found"}`. The local demo is separate. To label the sign-in button, optionally set `VITE_PROVIDER_NAME` before building. This is a public display name. It does not configure authentication.
 
 Use the server environment variables in [the example](.env.example). Never put them in the browser build or the MCP client.
 
 - Set `APP_ORIGIN` to the public HTTPS origin without a trailing slash. Register `<APP_ORIGIN>/api/callback` at your OpenID Connect provider.
-- For Google, create a web application client, set `OIDC_ISSUER=https://accounts.google.com`, and supply `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. Use `VITE_PROVIDER_NAME=Google` at build time for the button. At interactive sign-in the app requests the `openid` scope with [offline access and consent](https://developers.google.com/identity/protocols/oauth2/web-server#offline) so returning users can also receive a refresh token.
+- For Google, create a web application client, set `OIDC_ISSUER=https://accounts.google.com`, and supply `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. Use `OIDC_CLIENT_AUTH=client_secret_post` for Google and `VITE_PROVIDER_NAME=Google` at build time for the button. At interactive sign-in the app requests the `openid` scope with [offline access and consent](https://developers.google.com/identity/protocols/oauth2/web-server#offline) so returning users can also receive a refresh token.
 - For another provider, use its exact HTTPS issuer, including any tenant path. The default `OIDC_CLIENT_AUTH` is `client_secret_basic`. Choose `client_secret_post` if required or `none` for a public client without a secret. The provider needs discovery, signed ID tokens, the authorization code flow and S256 PKCE. The app requests `offline_access` when advertised. Silent renewal requires a refresh token and a signed ID token on refresh. Use the same issuer and audience at the gateway.
-- Set `SESSION_KEY` to 32 random bytes encoded as 64 lowercase hexadecimal characters. Keep the same key on all instances. Rotation signs everyone out. Keep token claims small. The encrypted cookie value must fit in 3,900 characters.
+- Set `SESSION_KEY` to 32 random bytes encoded as 64 lowercase hexadecimal characters. Keep the same key on all instances. Rotation signs everyone out and invalidates MCP client registrations and tokens. Keep token claims small. The encrypted cookie value must fit in 3,900 characters.
 - Set `GATEWAY_ORIGIN` to the gateway HTTPS origin without a path or trailing slash. Supply `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` and `APP_KEY` on the server. The gateway must support the fixed calorie-tracker v1 operations and independently check the provider ID token or agent grant. It owns persistence, account isolation and atomic writes.
+
+### Remote access
+
+The server publishes protected resource metadata at `/.well-known/oauth-protected-resource/mcp` and authorization metadata at `/.well-known/oauth-authorization-server`. Clients register HTTPS callbacks or HTTP loopback callbacks. The registered redirect must match exactly. The browser keeps the pending request in tab storage through sign-in and setup. Only the signed-in browser can approve it. Google credentials stay within the existing sign-in and gateway flow.
+
+Each HTTP request uses an independent MCP server and checks the current grant with the gateway. The app seals client registrations, pending requests and OAuth credentials using a key derived from `SESSION_KEY`. An exchange reserves a unique, unapproved gateway request to reject concurrent reuse across instances. The gateway’s request limits apply to exchanges too. Authorization codes expire after 90 seconds. When refresh is enabled, access tokens last up to an hour. Refresh rotates the token and cannot extend the original grant.
 
 ### Session renewal
 
@@ -100,7 +105,7 @@ A login lasts up to 30 days from sign-in. Without a refresh token the session en
 
 ## Run checks
 
-`npm test` checks types, builds the application and tests journal rendering, meal drafts, history, access and the API. It uses synthetic accounts, a local signing key, a loopback gateway and the MCP SDK over stdio. It does not connect to a hosted provider or database. Database locking, deployed routing and live provider settings need separate verification.
+`npm test` checks types, builds the application and tests journal rendering, meal drafts, history, access and the API. It uses synthetic accounts, a local signing key, a loopback gateway and the MCP SDK over Streamable HTTP with OAuth. It does not connect to a hosted provider or database. Database locking, deployed routing and live provider settings need separate verification.
 
 With Chrome installed, run `npm run test:browser` to check double taps, held keys, keyboard focus, same-day refresh, session renewal, conflicting edits and deletes, agent permissions and theme startup. If `google-chrome` is unavailable on your path, set `CHROME_PATH` to the browser executable. The checks use a temporary profile and the local demo.
 
@@ -116,6 +121,6 @@ node --test --test-name-pattern="full profile|limited" tests/browser/dialogs.tes
 
 If you have the companion gateway, start a **fresh synthetic stack** with its `gateway/local-dev.ps1` on the default loopback ports. In a separate shell set `DEV_CONFIG_FILE` and `NODE_EXTRA_CA_CERTS` to the two file paths printed by that command. Keep these files private. Set `CHROME_PATH` if needed and run `npm run test:gateway`.
 
-This uses the disposable issuer, gateway and Postgres with two new accounts. It runs browser sign-in, time zone setup, meal changes and paging, checks account isolation, and exercises pairing, confirmed save, retry and revocation through the stdio adapter. It also shortens token lifetimes and simulates refused renewal. The temporary Chrome profile accepts the test issuer’s certificate by public key. No system trust settings change.
+This uses the disposable issuer, gateway and Postgres with two new accounts. It runs browser sign-in, time zone setup, meal changes and paging, checks account isolation, and exercises OAuth approval, confirmed save, retry and revocation through the remote MCP endpoint. It also shortens token lifetimes and simulates refused renewal. The temporary Chrome profile accepts the test issuer’s certificate by public key. No system trust settings change.
 
 To explore the built app against that stack, run `node scripts/disposable.mjs` and open the loopback address it prints. Use synthetic data only. Stop the app and stack with Ctrl+C. Restart the stack before repeating the automated check so the test accounts start empty.

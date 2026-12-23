@@ -2,7 +2,7 @@
 // independent state and validates provider tokens separately from the app.
 import express from "express";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { agent, browser } from "../dist/shared/operations.js";
+import { agent, gatewayBrowser as browser } from "../dist/shared/operations.js";
 import { inputLimit, outputLimit } from "../dist/shared/http.js";
 
 const digest = (text) => createHash("sha256").update(text).digest("hex");

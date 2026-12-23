@@ -660,11 +660,19 @@ td:last-child {
   color: var(--action);
   font-weight: bold;
 }
-.code {
-  font:
-    600 1.3125rem/1.5 Consolas,
-    monospace;
-  letter-spacing: 0.08em;
+.connection-link input {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+.connection-link button {
+  flex: 1 0 auto;
+}
+.destination {
+  font: 0.9375rem/1.5 Consolas, monospace;
+  background: var(--wash);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
 }
 .options {
   display: flex;

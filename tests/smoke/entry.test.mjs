@@ -10,11 +10,15 @@ import { applyCookies, cookie } from "../helpers.mjs";
 const root = new URL("../../", import.meta.url);
 const config = JSON.parse(await readFile(new URL("vercel.json", root), "utf8"));
 
-test("Vercel serves public and rewrites only API requests to the compiled Express listener", async () => {
+test("Vercel serves public and rewrites only API and MCP protocol requests to the compiled Express listener", async () => {
   assert.equal(config.framework, null);
   assert.equal(config.buildCommand, "npm run build");
   assert.equal(config.outputDirectory, "public");
-  assert.deepEqual(config.rewrites, [{ source: "/api/(.*)", destination: "/api/index" }]);
+  assert.deepEqual(config.rewrites, [
+    "/api/(.*)", "/mcp", "/oauth/register", "/oauth/authorize", "/oauth/token",
+    "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-authorization-server",
+  ].map(source => ({ source, destination: "/api/index" })));
   assert.equal(config.headers[0].source, "/(.*)");
   assert.deepEqual(config.headers[0].headers.map(({ key }) => key).sort(), [
     "Cache-Control", "Content-Security-Policy", "Referrer-Policy", "X-Content-Type-Options",
@@ -35,7 +39,7 @@ test("without settings known routes fail closed and unknown API paths return JSO
   const post = { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
   for (const [options, paths] of [
     [undefined, ["health", "login", "callback?code=test&state=test", "session"]],
-    [post, ["logout", "browser/profile_get", "agent/agent_status"]],
+    [post, ["logout", "browser/profile_get"]],
   ]) {
     for (const path of paths) {
       const response = await fetch(base + path, options);
@@ -92,29 +96,30 @@ function configure(issuer) {
   });
 }
 
-test("the function passes nested API paths and JSON bodies through Express", async (t) => {
+test("the function passes protocol paths and JSON bodies through Express", async (t) => {
   configure("https://identity.invalid");
   const { default: app } = await import("../../api/index.js");
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server[Symbol.asyncDispose]());
-  const payload = { client_name: "Test client" };
+  const payload = { client_name: "Test client", redirect_uris: ["https://agent.invalid/callback"] };
   const gateway = t.mock.method(globalThis, "fetch", async () => Response.json({ error: "limited" }, { status: 429 }));
   const req = request({
     hostname: "127.0.0.1",
     port: server.address().port,
     method: "POST",
-    path: "/api/agent/agent_request_access",
-    headers: { Host: "tracker.invalid", "Content-Type": "application/json", "X-Agent-Token": random() },
+    path: "/oauth/register",
+    headers: { Host: "tracker.invalid", "Content-Type": "application/json" },
   });
   req.end(JSON.stringify(payload));
   const [res] = await once(req, "response");
-  res.resume();
-  assert.equal(res.statusCode, 429);
-  assert.equal(gateway.mock.callCount(), 1);
-  const [url, init] = gateway.mock.calls[0].arguments;
-  assert.equal(url, "https://gateway.invalid/v1/calorie-tracker/agent_request_access");
-  assert.deepEqual(JSON.parse(init.body), payload);
+  const chunks = [];
+  for await (const part of res) chunks.push(part);
+  assert.equal(res.statusCode, 201);
+  const registered = JSON.parse(Buffer.concat(chunks));
+  assert.equal(registered.client_name, payload.client_name);
+  assert.deepEqual(registered.redirect_uris, payload.redirect_uris);
+  assert.equal(gateway.mock.callCount(), 0);
 });
 
 async function hosted(t, issuer, refresh) {

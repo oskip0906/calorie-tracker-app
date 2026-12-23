@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { beginRemote, remote } from "../remote.mjs";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fixture } from "../helpers.mjs";
@@ -23,6 +23,16 @@ async function visit(t, width, origin, db) {
   return page;
 }
 
+function actionPoint(run, until) {
+  return async (label) => {
+    await until(`${action}?.textContent.trim() === "${label}" && !${action}.disabled`);
+    return run(`(() => {
+      const {x,y,width,height} = ${action}.getBoundingClientRect();
+      return {x: x+width/2, y: y+height/2};
+    })()`);
+  };
+}
+
 async function journal(t, width, seed = false, options) {
   const { origin, signIn } = await fixture(t, options);
   const db = await signIn();
@@ -35,13 +45,7 @@ async function journal(t, width, seed = false, options) {
     await run(`document.getElementById('${id}').select()`);
     await send("Input.insertText", { text });
   }
-  async function point(label) {
-    await until(`${action}?.textContent.trim() === "${label}" && !${action}.disabled`);
-    return run(`(() => {
-      const {x,y,width,height} = ${action}.getBoundingClientRect();
-      return {x: x+width/2, y: y+height/2};
-    })()`);
-  }
+  const point = actionPoint(run, until);
   async function open(edit) {
     await run("document.querySelector('summary').click()");
     await run(`document.querySelector('footer button[aria-label^="${edit} "]').click()`);
@@ -156,7 +160,9 @@ test("limited time zone writes are distinct from failed verification", async (t)
   await until("document.querySelector('#zone')");
   await fill("zone", "Asia/Tokyo");
   async function change() {
-    await run("[...document.querySelectorAll('button')].find(b => b.textContent === 'Review change').click()");
+    await run(
+      "[...document.querySelectorAll('button')].find(b => b.textContent === 'Review change').click()",
+    );
     await click(await point("Change time zone"));
   }
   calls.length = 0;
@@ -394,46 +400,57 @@ test("Tab keeps the focused field visible above the actions through Notes", asyn
   }
 });
 
-async function pairingCode(origin) {
-  const request = await fetch(origin + "/api/agent/agent_request_access", {
-    method: "POST",
-    headers: { "X-Agent-Token": randomBytes(32).toString("hex"), "Content-Type": "application/json" },
-    body: JSON.stringify({ client_name: "Test client" }),
-  });
-  const { request_code } = await request.json();
-  return request_code;
-}
-
-test("limited agent approval and cancellation keep the code for another review", async (t) => {
+test("limited approval leaves no grant and tells the person how to retry", async (t) => {
   const { gateway, calls, blocked } = limitedGateway();
-  const { origin, run, until, fill } = await journal(t, 390, false, { gateway });
-  const code = await pairingCode(origin);
-  await run("document.querySelector('#nav-agents').click()");
-  await until("document.querySelector('#code')");
-  await fill("code", code);
-  for (const [button, outcome] of [
-    ["button:last-child", /access wasn’t approved/],
-    ["button:first-child", /request wasn’t canceled/],
-  ]) {
-    blocked.delete("connection_request");
-    await run("document.querySelector('#review-code').click()");
-    await until(`document.querySelector('dialog .actions ${button}:enabled')`);
-    blocked.add("connection_request");
-    await run(`document.querySelector('dialog .actions ${button}').click()`);
-    await checkLimit(run, until, outcome);
-    assert.equal(await run("document.querySelector('#code').value"), code);
-  }
-  assert.equal(calls.filter((name) => name === "connection_request").length, 4);
+  const { origin, run, until, send, db } = await journal(t, 390, false, { gateway });
+  blocked.add("connection_request");
+  const flow = await beginRemote(t, origin);
+  await send("Page.navigate", { url: flow.saved.url.href });
+  await until(`${action}?.textContent === "Allow for 24 hours" && !${action}.disabled`);
+  await run(`${action}.click()`);
+  await checkLimit(run, until, /Access wasn’t granted/);
+  assert.equal(calls.filter((name) => name === "connection_request").length, 1);
+  assert.deepEqual((await db("grants_list")).grants, []);
 });
 
-test("agent decisions and revocation require fresh input after review", async (t) => {
-  const { origin, run, until, fill, click, point, send } = await journal(t, 360);
-  const request_code = await pairingCode(origin);
+test("copy link offers feedback and a selected fallback on mobile", async (t) => {
+  const { run, until, origin } = await journal(t, 320);
   await run("document.querySelector('#nav-agents').click()");
-  await until("document.querySelector('#code')");
-  await fill("code", request_code);
-  await run("document.querySelector('#review-code').click()");
+  await until("document.querySelector('#copy-link')");
+  assert.equal(await run("document.querySelector('#mcp-link').value"), origin + "/mcp");
+  assert.equal(await run("document.documentElement.scrollWidth <= innerWidth"), true);
+  await run(
+    "Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => window.copied = text}})",
+  );
+  await run("document.querySelector('#copy-link').click()");
+  await until("document.body.innerText.includes('Link copied')");
+  assert.equal(await run("window.copied"), origin + "/mcp");
+  await run("navigator.clipboard.writeText = async () => { throw Error() }");
+  await run("document.querySelector('#copy-link').click()");
+  await until("document.body.innerText.includes('Copy the selected link')");
+  assert.ok(
+    await run(
+      "document.activeElement.id === 'mcp-link' && document.activeElement.selectionEnd === document.activeElement.value.length",
+    ),
+  );
+});
+
+test("authorization survives sign-in and setup, requires a fresh decision and can be revoked by name", async (t) => {
+  const { origin } = await fixture(t);
+  const flow = await beginRemote(t, origin, "none", origin + "/privacy.html");
+  const { run, until, click, send, size } = await chrome(t);
+  await size(360, 800);
+  await send("Page.navigate", { url: flow.saved.url.href });
+  await until("document.querySelector('.access button.primary') && !location.hash");
+  await run("document.querySelector('.access button.primary').click()");
+  await until("document.querySelector('button[value=alice]')");
+  await run("document.querySelector('button[value=alice]').click()");
+  await until("document.querySelector('#zone')");
+  await run("document.querySelector('.access button.primary').click()");
   await until(`${title} === "Review agent access"`);
+  assert.ok(await run("document.querySelector('dialog').innerText.includes('Test client')"));
+  assert.ok(await run("document.querySelector('dialog').innerText.includes('/privacy.html')"));
+  const point = actionPoint(run, until);
   assert.equal(await run("document.querySelectorAll('dialog .actions button:disabled').length"), 2);
   const allow = await point("Allow for 24 hours");
   await send("Network.enable");
@@ -446,12 +463,42 @@ test("agent decisions and revocation require fresh input after review", async (t
   await wait(60);
   assert.equal(await run(title), "Review agent access");
   await click(allow);
-  await until("document.body.innerText.includes('Agent access approved.')");
+  await until("location.pathname === '/privacy.html' && location.search.includes('code=')");
+  const callback = new URL(await run("location.href"));
+  assert.equal(callback.searchParams.get("state"), flow.state);
+  const agent = await flow.finish(callback.searchParams.get("code"));
+  assert.equal((await agent("connection_status")).status, "connected");
+  assert.equal(await run("sessionStorage.getItem('authorization-ticket')"), null);
+  await send("Page.navigate", { url: origin + "/#agents" });
   await until("document.querySelector('article button:enabled')");
   await run("document.querySelector('article button').click()");
   assert.equal(await run(`${action}.disabled`), true);
   await click(await point("Revoke access"));
   await until("document.body.innerText.includes('Access revoked.')");
+  await assert.rejects(agent("connection_status"), { code: 401 });
+});
+
+test("an external save updates the journal automatically and leaves the open draft intact", async (t) => {
+  const { origin, db, run, until, fill } = await journal(t, 1024);
+  const agent = await remote(t, origin, db);
+  const save = async (label) => {
+    const { draft_id } = await agent("preview_meal", { ...meal, label });
+    await agent("save_meal", { draft_id, confirmed: true });
+  };
+  await save("Agent lunch");
+  await run("window.dispatchEvent(new Event('focus'))");
+  await until("document.body.innerText.includes('Agent lunch')");
+  // Exercise the timer too, without changing the browser's focus.
+  await save("Agent snack");
+  await wait(15000);
+  await until("document.body.innerText.includes('Agent snack')");
+  await run("document.querySelector('#add').click()");
+  await until("document.querySelector('#label')");
+  await fill("label", "My unsaved snack");
+  await save("Agent dinner");
+  await run("window.dispatchEvent(new Event('focus'))");
+  await wait(250);
+  assert.equal(await run("document.querySelector('#label').value"), "My unsaved snack");
 });
 
 test("discard, time zone and sign-out keep a safe first action", async (t) => {
