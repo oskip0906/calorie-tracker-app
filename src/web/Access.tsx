@@ -11,11 +11,13 @@ export type Access =
   | { db: Client; zone: string | null; denied?: boolean };
 
 const pending = "authorization-ticket";
+const fragmentTicket = () => /^#authorize=([A-Za-z0-9_.-]{1,8192})$/.exec(location.hash)?.[1];
 
 // The signed request is local to this tab. The provider only ever sees the
 // normal sign-in callback. Never use a client-supplied return URL here.
 export function captureAuthorization() {
-  const ticket = /^#authorize=([A-Za-z0-9_.-]{1,8192})$/.exec(location.hash)?.[1];
+  if (new URLSearchParams(location.search).get("signin") === "failed") return clearAuthorization();
+  const ticket = fragmentTicket();
   if (!ticket) return;
   try {
     sessionStorage.setItem(pending, ticket);
@@ -26,10 +28,13 @@ export function captureAuthorization() {
 }
 
 export function authorizationTicket() {
+  // Writes can fail even when storage is readable. Prefer the current request.
+  const ticket = fragmentTicket();
+  if (ticket) return ticket;
   try {
     return sessionStorage.getItem(pending) ?? "";
   } catch {
-    return /^#authorize=([A-Za-z0-9_.-]{1,8192})$/.exec(location.hash)?.[1] ?? "";
+    return "";
   }
 }
 

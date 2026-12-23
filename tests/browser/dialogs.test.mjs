@@ -409,8 +409,33 @@ test("limited approval leaves no grant and tells the person how to retry", async
   await until(`${action}?.textContent === "Allow for 24 hours" && !${action}.disabled`);
   await run(`${action}.click()`);
   await checkLimit(run, until, /Access wasn’t granted/);
+  assert.ok(await run("!!document.querySelector('dialog[open] [role=alert]')"));
+  assert.equal(await run("sessionStorage.getItem('authorization-ticket')"), null);
   assert.equal(calls.filter((name) => name === "connection_request").length, 1);
   assert.deepEqual((await db("grants_list")).grants, []);
+});
+
+test("cancel clears the pending ticket and a failed revocation shows a recovery action in the dialog", async (t) => {
+  const { gateway, blocked } = limitedGateway();
+  const { run, until, origin, db, send, point, click } = await journal(t, 390, false, { gateway });
+  const flow = await beginRemote(t, origin, "none", origin + "/privacy.html");
+  await send("Page.navigate", { url: flow.saved.url.href });
+  await until("document.querySelector('dialog .actions button:enabled')?.textContent === 'Cancel request'");
+  await run("document.querySelector('dialog .actions button').click()");
+  await until("location.pathname === '/privacy.html' && location.search.includes('error=access_denied')");
+  assert.equal(await run("sessionStorage.getItem('authorization-ticket')"), null);
+  assert.deepEqual((await db("grants_list")).grants, []);
+  await remote(t, origin, db);
+  await send("Page.navigate", { url: origin + "/#agents" });
+  await until("document.querySelector('article button:enabled')");
+  blocked.add("revoke_access");
+  await run("document.querySelector('article button').click()");
+  await click(await point("Revoke access"));
+  await until(
+    "document.querySelector('dialog[open] [role=alert]')?.textContent.includes('Revocation unconfirmed')",
+  );
+  await click(await point("Check agent access"));
+  await until("!document.querySelector('dialog') && document.querySelector('article button:enabled')");
 });
 
 test("copy link offers feedback and a selected fallback on mobile", async (t) => {

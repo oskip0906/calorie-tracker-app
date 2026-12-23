@@ -93,7 +93,7 @@ Use the server environment variables in [the example](.env.example). Never put t
 
 The server publishes protected resource metadata at `/.well-known/oauth-protected-resource/mcp` and authorization metadata at `/.well-known/oauth-authorization-server`. Clients register HTTPS callbacks or HTTP loopback callbacks. The registered redirect must match exactly. The browser keeps the pending request in tab storage through sign-in and setup. Only the signed-in browser can approve it. Google credentials stay within the existing sign-in and gateway flow.
 
-Each HTTP request uses an independent MCP server and checks the current grant with the gateway. The app seals client registrations, pending requests and OAuth credentials using a key derived from `SESSION_KEY`. An exchange reserves a unique, unapproved gateway request to reject concurrent reuse across instances. The gateway’s request limits apply to exchanges too. Authorization codes expire after 90 seconds. When refresh is enabled, access tokens last up to an hour. Refresh rotates the token and cannot extend the original grant.
+Each HTTP request uses an independent MCP server and checks the current grant with the gateway. The app seals client registrations, pending requests and OAuth credentials using a key derived from `SESSION_KEY`. Consent requests expire after four minutes and authorization codes after 90 seconds. A pending gateway record lasts five minutes, long enough to prevent replay of a declined request or an exchanged code across instances. The gateway’s request limits apply to exchanges too. MCP issues only an access token, valid until revocation or the original 24-hour deadline. Reconnect with the same URL for a new approval.
 
 ### Session renewal
 

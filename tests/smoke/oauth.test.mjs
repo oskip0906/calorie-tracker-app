@@ -42,6 +42,8 @@ const ping = (origin, token, extra = {}) =>
 test("discovery is public, other endpoints reject mixed credentials and unsafe headers", async (t) => {
   const { origin, signIn } = await fixture(t);
   const db = await signIn();
+  const issuer = await (await fetch(origin + "/.well-known/oauth-authorization-server")).json();
+  assert.deepEqual(issuer.grant_types_supported, ["authorization_code"]);
   const unauthorized = await fetch(origin + "/mcp");
   assert.equal(unauthorized.status, 401);
   assert.ok(
@@ -159,7 +161,7 @@ async function secondInstance(t, config) {
   };
 }
 
-test("client, PKCE and redirect are bound, only one instance can redeem, revocation stops refresh", async (t) => {
+test("client, PKCE and redirect are bound, only one instance can redeem and revocation stops access", async (t) => {
   const { origin, signIn, config } = await fixture(t);
   const second = await secondInstance(t, config);
   const flow = await beginRemote(t, origin);
@@ -180,32 +182,23 @@ test("client, PKCE and redirect are bound, only one instance can redeem, revocat
   const results = await Promise.all([issue(origin, fields), second(fields)]);
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 400]);
   const tokens = await results.find((r) => r.ok).json();
-  assert.deepEqual(Object.keys(tokens).sort(), [
-    "access_token",
-    "expires_in",
-    "refresh_token",
-    "scope",
-    "token_type",
-  ]);
+  assert.deepEqual(Object.keys(tokens).sort(), ["access_token", "expires_in", "scope", "token_type"]);
   assert.equal((await second(fields)).status, 400);
-  for (const value of [code, flow.ticket, fields.client_id, tokens.refresh_token]) {
+  for (const value of [code, flow.ticket, fields.client_id]) {
     assert.equal((await ping(origin, value)).status, 401);
   }
   assert.equal((await ping(origin, tokens.access_token)).status, 200);
-  const refresh = {
+  assert.deepEqual(flow.saved.registration.grant_types, ["authorization_code"]);
+  const refused = await second({
     grant_type: "refresh_token",
     client_id: fields.client_id,
-    refresh_token: tokens.refresh_token,
-  };
-  assert.equal((await second({ ...refresh, client_id: other.saved.registration.client_id })).status, 400);
-  const renewed = await (await second(refresh)).json();
-  assert.notEqual(renewed.refresh_token, tokens.refresh_token);
-  assert.equal((await issue(origin, refresh)).status, 400);
-  assert.equal((await ping(origin, renewed.access_token)).status, 200);
+    refresh_token: tokens.access_token,
+  });
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), { error: "unsupported_grant_type" });
   const [grant] = (await db("grants_list")).grants;
   await db("revoke_access", { id: grant.id });
-  assert.equal((await ping(origin, renewed.access_token)).status, 401);
-  assert.equal((await second({ ...refresh, refresh_token: renewed.refresh_token })).status, 400);
+  assert.equal((await ping(origin, tokens.access_token)).status, 401);
 });
 
 test("confidential clients must use their registered method and secret", async (t) => {
@@ -223,7 +216,7 @@ test("confidential clients must use their registered method and secret", async (
   }
 });
 
-test("requests, codes and drafts expire, refresh cannot extend the underlying grant", async (t) => {
+test("requests, codes and drafts expire, access lasts only to the original grant deadline", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { origin, signIn } = await fixture(t);
   const db = await signIn();
@@ -235,7 +228,11 @@ test("requests, codes and drafts expire, refresh cannot extend the underlying gr
   assert.equal((await db.post("consent_decide", { ticket: old.ticket, decision: "approve" })).status, 400);
   assert.equal((await issue(origin, expired)).status, 400);
   const flow = await beginRemote(t, origin);
-  const agent = await flow.finish(await flow.approve(db));
+  const code = await flow.approve(db);
+  t.mock.timers.tick(20000);
+  const agent = await flow.finish(code);
+  assert.equal(flow.saved.tokens.expires_in, 86400 - 20);
+  assert.equal(flow.saved.tokens.refresh_token, undefined);
   const { draft_id } = await agent("preview_meal", {
     occurred_at: "2026-03-01T00:00Z",
     label: "Lunch",
@@ -243,19 +240,29 @@ test("requests, codes and drafts expire, refresh cannot extend the underlying gr
   });
   t.mock.timers.tick(301000);
   assert.match(await agent("save_meal", { draft_id, confirmed: true }, true), /expired/);
-  t.mock.timers.tick((86400 - 301 - 30) * 1000);
-  const { tokens, registration } = flow.saved;
-  assert.equal((await ping(origin, tokens.access_token)).status, 401);
-  const refresh = {
-    grant_type: "refresh_token",
-    client_id: registration.client_id,
-    refresh_token: tokens.refresh_token,
-  };
-  const renewed = await (await issue(origin, refresh)).json();
-  assert.equal(renewed.expires_in, 30);
-  const fresh = await connectRemote(t, origin, renewed.access_token);
+  // Neither a spent code nor a denied ticket becomes usable after pending rows disappear.
+  assert.equal((await issue(origin, proof(flow, code))).status, 400);
+  t.mock.timers.tick((86400 - 20 - 301 - 30) * 1000);
+  const fresh = await connectRemote(t, origin, flow.saved.tokens.access_token);
   assert.equal((await fresh("connection_status")).status, "connected");
   t.mock.timers.tick(31000);
-  assert.equal((await ping(origin, renewed.access_token)).status, 401);
-  assert.equal((await issue(origin, { ...refresh, refresh_token: renewed.refresh_token })).status, 400);
+  assert.equal((await ping(origin, flow.saved.tokens.access_token)).status, 401);
+});
+
+test("declining spends the consent ticket through pruning without granting access", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { origin, signIn } = await fixture(t);
+  const db = await signIn();
+  await db("profile_set", { timezone: "UTC" });
+  const { ticket } = await beginRemote(t, origin);
+  const deny = await db("consent_decide", { ticket, decision: "cancel" });
+  assert.equal(new URL(deny.redirect_uri).searchParams.get("error"), "access_denied");
+  const approve = () => db.post("consent_decide", { ticket, decision: "approve" });
+  assert.equal((await approve()).status, 409);
+  t.mock.timers.tick(239000);
+  assert.equal((await approve()).status, 409);
+  t.mock.timers.tick(62000);
+  assert.deepEqual((await db("grants_list")).grants, []);
+  assert.equal((await approve()).status, 400);
+  assert.deepEqual((await db("grants_list")).grants, []);
 });

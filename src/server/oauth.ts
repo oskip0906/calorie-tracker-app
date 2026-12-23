@@ -13,7 +13,7 @@ const random = () => randomBytes(32).toString("hex");
 const digest = (s: string) => createHash("sha256").update(s).digest("base64url");
 const scope = "journal";
 const methods = ["none", "client_secret_basic", "client_secret_post"] as const;
-const grants = ["authorization_code", "refresh_token"] as const;
+const grants = ["authorization_code"] as const;
 const publicMetadata = "/.well-known/oauth-protected-resource/mcp";
 const opaque = z.string().min(1).max(8192);
 
@@ -35,11 +35,13 @@ const metadata = z.object({
     .refine((s) => !/[\p{Cc}\p{Cf}]/u.test(s))
     .default("MCP client"),
   token_endpoint_auth_method: z.enum(methods).default("none"),
+  // Clients often request both by default. Register only the grant we can issue.
   grant_types: z
-    .array(z.enum(grants))
+    .array(z.enum(["authorization_code", "refresh_token"]))
     .max(2)
     .refine((g) => g.includes("authorization_code"))
-    .default([...grants]),
+    .default([...grants])
+    .transform(() => [...grants]),
   response_types: z.tuple([z.literal("code")]).default(["code"]),
   scope: z.literal(scope).default(scope),
 });
@@ -59,16 +61,13 @@ const authorization = z.object({
   resource: z.string().optional(),
 });
 const tokenRequest = z.object({
-  grant_type: z.enum(grants),
+  grant_type: z.literal("authorization_code"),
   client_id: opaque.optional(),
   client_secret: opaque.optional(),
-  refresh_token: opaque.optional(),
-  code: opaque.optional(),
-  code_verifier: z
-    .string()
-    .regex(/^[A-Za-z0-9._~-]{43,128}$/)
-    .optional(),
-  redirect_uri: z.string().optional(),
+  refresh_token: z.never().optional(),
+  code: opaque,
+  code_verifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
+  redirect_uri: z.string(),
   resource: z.string().optional(),
   scope: z.literal(scope).optional(),
 });
@@ -81,7 +80,6 @@ type Payloads = {
   ticket: Proof & { agentToken: string; client: string; client_name: string; state?: string | undefined };
   code: Proof & Grant & { nonce: string };
   access: Grant;
-  refresh: Grant & { nonce: string };
   grantId: { reference: string };
 };
 
@@ -152,14 +150,12 @@ export function createOAuth(config: Settings, gateway: Gateway) {
     const secret = data.token_endpoint_auth_method === "none" ? undefined : random();
     const client_id = await seal("registration", { ...data, ...(secret && { secretHash: digest(secret) }) });
     if (client_id.length > 4096) return res.status(400).json({ error: "invalid_client_metadata" });
-    res
-      .status(201)
-      .json({
-        ...data,
-        client_id,
-        client_id_issued_at: now(),
-        ...(secret && { client_secret: secret, client_secret_expires_at: 0 }),
-      });
+    res.status(201).json({
+      ...data,
+      client_id,
+      client_id_issued_at: now(),
+      ...(secret && { client_secret: secret, client_secret_expires_at: 0 }),
+    });
   }
 
   async function authorize(req: Request, res: Response) {
@@ -180,7 +176,7 @@ export function createOAuth(config: Settings, gateway: Gateway) {
         challenge: code_challenge,
         state,
       },
-      now() + 300,
+      now() + 240,
     );
     res.redirect(303, "/#authorize=" + ticket);
   }
@@ -223,17 +219,20 @@ export function createOAuth(config: Settings, gateway: Gateway) {
     // so concurrent decisions cannot bind it to two accounts.
     const pending = await gateway("agent_request_access", { client_name }, { agentToken });
     if (pending.status !== 200) return pending;
-    const { request_code: code } = agent.agent_request_access.output.parse(pending.body);
-    const decision = check.data.decision;
-    const outcome = await gateway("connection_request", { code, decision }, { idToken });
-    if (outcome.status !== 200) return outcome;
-    const approved = gatewayBrowser.connection_request.output.parse(outcome.body);
-    if (approved.request_code !== code || approved.client_name !== client_name)
-      return { status: 502, body: { error: "unavailable" } };
+    if (ticket.exp! <= now()) return invalid;
     const dest = new URL(redirect_uri);
     if (state !== undefined) dest.searchParams.set("state", state);
-    if (decision === "cancel") dest.searchParams.set("error", "access_denied");
-    else {
+    if (check.data.decision === "cancel") {
+      // Leave the inaccessible request unapproved. Its five-minute lifetime
+      // outlasts the ticket. Explicit gateway cancellation could prune it early.
+      dest.searchParams.set("error", "access_denied");
+    } else {
+      const { request_code: code } = agent.agent_request_access.output.parse(pending.body);
+      const outcome = await gateway("connection_request", { code, decision: "approve" }, { idToken });
+      if (outcome.status !== 200) return outcome;
+      const approved = gatewayBrowser.connection_request.output.parse(outcome.body);
+      if (approved.request_code !== code || approved.client_name !== client_name)
+        return { status: 502, body: { error: "unavailable" } };
       const until = Math.min(now() + 86400, Math.floor(Date.parse(approved.expires_at) / 1000));
       dest.searchParams.set(
         "code",
@@ -272,7 +271,7 @@ export function createOAuth(config: Settings, gateway: Gateway) {
         !timingSafeEqual(Buffer.from(digest(client_secret)), Buffer.from(registration.secretHash)))
     )
       return;
-    return { client: digest(client_id), refresh: registration.grant_types.includes("refresh_token") };
+    return digest(client_id);
   }
 
   async function active(agentToken: string) {
@@ -284,6 +283,8 @@ export function createOAuth(config: Settings, gateway: Gateway) {
   }
 
   async function token(req: Request, res: Response) {
+    if (typeof req.body?.grant_type === "string" && req.body.grant_type !== "authorization_code")
+      return res.status(400).json({ error: "unsupported_grant_type" });
     const check = tokenRequest.safeParse(req.body);
     if (!check.success) return res.status(400).json({ error: "invalid_request" });
     const body = check.data;
@@ -293,19 +294,14 @@ export function createOAuth(config: Settings, gateway: Gateway) {
     if (body.resource !== undefined && body.resource !== resource)
       return res.status(400).json({ error: "invalid_target" });
     const invalid = () => res.status(400).json({ error: "invalid_grant" });
-    const exchange = body.grant_type === "authorization_code";
-    if (exchange ? body.refresh_token : body.code || body.code_verifier || body.redirect_uri)
-      return res.status(400).json({ error: "invalid_request" });
-    const grant = exchange ? await open("code", body.code) : await open("refresh", body.refresh_token);
-    if (!grant || grant.client !== client.client) return invalid();
-    if ("challenge" in grant) {
-      if (
-        body.redirect_uri !== grant.redirect_uri ||
-        !body.code_verifier ||
-        digest(body.code_verifier) !== grant.challenge
-      )
-        return invalid();
-    } else if (!client.refresh) return invalid();
+    const grant = await open("code", body.code);
+    if (
+      !grant ||
+      grant.client !== client ||
+      body.redirect_uri !== grant.redirect_uri ||
+      digest(body.code_verifier) !== grant.challenge
+    )
+      return invalid();
 
     const { agentToken } = grant;
     const status = await active(agentToken);
@@ -323,15 +319,12 @@ export function createOAuth(config: Settings, gateway: Gateway) {
     const until = Math.min(grant.until, Math.floor(Date.parse(status.expires_at) / 1000));
     const time = now();
     if (until <= time || grant.exp! <= time) return invalid();
-    const expires = client.refresh ? Math.min(until, time + 3600) : until;
-    const data = { agentToken, client: grant.client, until };
-    const access_token = await seal("access", data, expires);
-    const refresh_token = client.refresh
-      ? await seal("refresh", { ...data, nonce: random() }, until)
-      : undefined;
+    // The spent nonce expires in five minutes. Only the 90-second code can
+    // be redeemed against it. Reconnect after the original grant ends.
+    const access_token = await seal("access", { agentToken, client, until }, until);
     res
       .set("Pragma", "no-cache")
-      .json({ token_type: "Bearer", scope, access_token, refresh_token, expires_in: expires - time });
+      .json({ token_type: "Bearer", scope, access_token, expires_in: until - time });
   }
 
   async function bearer(req: Request, res: Response) {

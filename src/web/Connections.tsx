@@ -15,6 +15,7 @@ import { clearAuthorization, providerName } from "./Access.js";
 import type { Theme } from "./appearance.js";
 import { Icon } from "./Icon.js";
 
+type AgentAction = "" | "approve" | "cancel" | "revoke";
 type Grant = {
   id: string;
   client_name: string;
@@ -37,7 +38,7 @@ export function Consent({
   zone: string;
   now: number;
   online: boolean;
-  busy: string;
+  busy: AgentAction;
   close: () => void;
   decide: (action: "cancel" | "approve") => void;
 }) {
@@ -54,14 +55,14 @@ export function Consent({
             disabled={!!busy || (!online && !expired)}
             onClick={() => (expired ? close() : decide("cancel"))}
           >
-            {expired ? "Close" : "Cancel request"}
+            {expired ? "Close" : busy === "cancel" ? "Canceling…" : "Cancel request"}
           </ConfirmButton>
           <ConfirmButton
             className="primary"
             disabled={!!busy || !online || expired}
             onClick={() => decide("approve")}
           >
-            {busy || "Allow for 24 hours"}
+            {busy === "approve" ? "Connecting…" : "Allow for 24 hours"}
           </ConfirmButton>
         </>
       }
@@ -115,7 +116,7 @@ export function Agents({
   const sequence = useRef(0);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState("");
+  const [busy, setBusy] = useState<AgentAction>("");
   const [now, setNow] = useState(Date.now());
 
   const list = useCallback(async () => {
@@ -148,15 +149,19 @@ export function Agents({
     sequence.current++;
     setListState("stale");
     setError(text);
-    focus("check-grants");
+  }
+  function dismissError() {
+    setError("");
+    focus(stale && online ? "check-grants" : "copy-link");
   }
   useEffect(() => {
-    if (!ticket || !online || closed.current) return;
+    if (!ticket || !online || pending || closed.current) return;
     let current = true;
     void db.rpc("consent_review", { ticket }).then((reply) => {
       if (!current || closed.current) return;
       if (reply.error) {
-        if (reply.status === 400) clearAuthorization();
+        closed.current = true;
+        clearAuthorization();
         setError("Couldn’t open this request. Start again from your agent.");
         return;
       }
@@ -166,7 +171,11 @@ export function Agents({
     return () => {
       current = false;
     };
-  }, [ticket, online, db]);
+  }, [ticket, online, db, pending]);
+
+  useEffect(() => {
+    if (pending && Date.parse(pending.expires_at) <= now) clearAuthorization();
+  }, [pending, now]);
 
   function closeRequest() {
     closed.current = true;
@@ -178,7 +187,7 @@ export function Agents({
   async function decide(decision: "approve" | "cancel") {
     if (busy || !pending || !online) return;
     if (Date.parse(pending.expires_at) <= Date.now()) return closeRequest();
-    setBusy(decision === "approve" ? "Connecting…" : "Canceling…");
+    setBusy(decision);
     setError("");
     const result = await db.rpc("consent_decide", { ticket, decision });
     setBusy("");
@@ -204,7 +213,7 @@ export function Agents({
 
   async function revoke() {
     if (!confirm || busy || !online) return;
-    setBusy("Revoking…");
+    setBusy("revoke");
     setError("");
     setMessage("");
     const r = await db.rpc("revoke_access", { id: confirm.id });
@@ -224,10 +233,34 @@ export function Agents({
   return (
     <>
       <Heading>Agents</Heading>
-      {error && <Notice kind="bad">{error}</Notice>}
-      <div role="status">
-        {(busy || message) && <Notice kind={busy ? "" : "ok"}>{busy || message}</Notice>}
-      </div>
+      {error && (
+        <Modal
+          title="Agent access"
+          cancel={dismissError}
+          actions={
+            <>
+              <button type="button" data-first className="outline" onClick={dismissError}>
+                Close
+              </button>
+              {stale && online && (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    dismissError();
+                    void list().then(() => focus("check-grants"));
+                  }}
+                >
+                  Check agent access
+                </button>
+              )}
+            </>
+          }
+        >
+          <Notice kind="bad">{error}</Notice>
+        </Modal>
+      )}
+      <div role="status">{message && <Notice kind="ok">{message}</Notice>}</div>
       <div className="account">
         <section className="panel stack">
           <h2>Connect an agent</h2>
@@ -349,7 +382,7 @@ export function Agents({
                 Keep connected
               </button>
               <ConfirmButton className="danger" disabled={locked} onClick={revoke}>
-                {busy || "Revoke access"}
+                {busy ? "Revoking…" : "Revoke access"}
               </ConfirmButton>
             </>
           }
