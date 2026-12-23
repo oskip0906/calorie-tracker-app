@@ -1,13 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Entry, Period } from "../shared/meal.js";
+import type { Goal } from "../shared/goal.js";
+import { DailyGoal, GoalEditor } from "./DailyGoal.js";
 import type { Theme } from "./appearance.js";
 import { authorizationTicket } from "./Access.js";
 import { Agents, Settings } from "./Connections.js";
 import { Icon } from "./Icon.js";
 import { DateControls, DailyEstimates, MealList, Summary } from "./Meals.js";
 import { focus, Heading, Notice, pretty, stamp, type Client } from "./ui.js";
-import { readPage, today } from "./history.js";
+import { nextDayCheck, readPage, today } from "./history.js";
 
 const Editor = lazy(() => import("./Editor.js").then(({ Editor }) => ({ default: Editor })));
 const views = { journal: "Journal", history: "History", agents: "Agents", settings: "Settings" };
@@ -39,6 +41,10 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   const week = view === "history";
   const reading = week || view === "journal";
   const [data, setData] = useState<Period>();
+  const [goal, setGoal] = useState<Goal | null>(null);
+  const [editingGoal, setEditingGoal] = useState<Goal>();
+  const [initialDay] = useState(() => today(initialZone));
+  const currentDay = useRef(initialDay);
   const [checked, setChecked] = useState("");
   const [busy, setBusy] = useState(true);
   const [failure, setFailure] = useState<"read" | "more" | null>(null);
@@ -65,8 +71,14 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       let rows = previous;
       let pageCount = previous ? pages.current : 0;
       try {
+        const goalRead = !week && !previous ? db.rpc("goal_get", {}) : null;
         for (let i = 0; i < count; i++) {
           const page = await readPage(db, day, week, rows);
+          if (goalRead && i === 0) {
+            const result = await goalRead;
+            if (seq !== request.current) return;
+            setGoal(result.data);
+          }
           if (seq !== request.current) return;
           if (page === "changed") {
             setOutcome({
@@ -147,6 +159,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
     pages.current = 0;
     restore.current = back ? positions.current.get(index) : undefined;
     setExpanded([]);
+    setEditingGoal(undefined);
     setData(undefined);
     setChecked("");
     setFailure(null);
@@ -181,7 +194,40 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   }, [route, online, load]);
 
   useEffect(() => {
-    if (!online || !reading || editor || busy || failure) return;
+    if (editor || editingGoal) return;
+    let timer: number;
+    function checkDate() {
+      window.clearTimeout(timer);
+      const current = today(zone);
+      const previous = currentDay.current;
+      currentDay.current = current;
+      if (current !== previous && day === previous && !week) {
+        // Follow Today without pushing another navigation entry or changing
+        // a deliberately selected historical date.
+        request.current++;
+        pages.current = 0;
+        setData(undefined);
+        setChecked("");
+        setFailure(null);
+        setOutcome(undefined);
+        setBusy(online);
+        history.replaceState({ ...history.state, day: current }, "");
+        setRoute({ ...route, day: current });
+      }
+      timer = window.setTimeout(checkDate, nextDayCheck(zone));
+    }
+    checkDate();
+    window.addEventListener("focus", checkDate);
+    document.addEventListener("visibilitychange", checkDate);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", checkDate);
+      document.removeEventListener("visibilitychange", checkDate);
+    };
+  }, [route, zone, editor, editingGoal, online]);
+
+  useEffect(() => {
+    if (!online || !reading || editor || editingGoal || busy || failure) return;
     let refreshing = false;
     const refreshQuietly = () => {
       if (refreshing || document.hidden || !navigator.onLine) return;
@@ -198,7 +244,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       window.removeEventListener("focus", refreshQuietly);
       document.removeEventListener("visibilitychange", refreshQuietly);
     };
-  }, [online, reading, editor, busy, failure, load]);
+  }, [online, reading, editor, editingGoal, busy, failure, load]);
 
   function edit(entry: Entry | null, remove = false) {
     history.pushState({ ...history.state, day, editing: true }, "");
@@ -350,7 +396,21 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
             )}
             {data && (
               <div className="layout">
-                <Summary data={data} day={day} week={week} open={open} history={() => go("history")} />
+                <Summary data={data} day={day} week={week} open={open} history={() => go("history")}>
+                  {!week && (
+                    <DailyGoal
+                      goal={goal}
+                      total={data.total_kcal}
+                      disabled={disabled}
+                      edit={(snapshot) => {
+                        // Discard a quiet refresh that started before this edit.
+                        request.current++;
+                        setEditingGoal(snapshot);
+                      }}
+                      retry={refresh}
+                    />
+                  )}
+                </Summary>
                 <div className="week stack">
                   {week && <DailyEstimates data={data} open={open} />}
                   <MealList
@@ -369,6 +429,22 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
               </div>
             )}
           </div>
+          {editingGoal && (
+            <GoalEditor
+              db={db}
+              goal={editingGoal}
+              online={online}
+              close={(saved, reload) => {
+                setEditingGoal(undefined);
+                if (saved) {
+                  setGoal(saved);
+                  setOutcome({ text: saved.kcal ? "Daily goal saved." : "Daily goal cleared." });
+                }
+                if (reload) refresh();
+                focus("daily-goal");
+              }}
+            />
+          )}
           {editor && (
             <Suspense fallback={<p role="status">Opening meal…</p>}>
               <Editor

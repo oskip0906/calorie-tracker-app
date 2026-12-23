@@ -71,10 +71,16 @@ export const gatewayBrowser = {
 } satisfies Record<string, Operation>;
 
 const opaque = z.string().min(1).max(8192);
+const goal = z.strictObject({
+  kcal: z.int().positive().max(999999999).nullable(),
+  version: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+});
 const ticket = z.strictObject({ ticket: opaque });
 const redirect = z.strictObject({ redirect_uri: z.string() });
 export const browser = {
   ...journal,
+  goal_get: { input: empty, output: goal },
+  goal_set: { input: goal, output: goal },
   consent_review: {
     input: ticket,
     output: redirect.extend({ client_name: plain(), expires_at: instant }),

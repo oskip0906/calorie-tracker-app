@@ -4,6 +4,7 @@ import express from "express";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { agent, gatewayBrowser as browser } from "../dist/shared/operations.js";
 import { inputLimit, outputLimit } from "../dist/shared/http.js";
+import { isGoal, reserved } from "../dist/server/journal.js";
 
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 const iso = (time) => new Date(time).toISOString();
@@ -128,6 +129,14 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
       return { ...row, total_kcal: total([row]), day: date.format(new Date(row.occurred_at)) };
     }
     function save(meal, id = randomUUID(), revision = 1) {
+      // Mirror the deployed schema's record type and partial unique index.
+      const previous = meals.get(id);
+      const wasGoal = previous && isGoal(entry(previous));
+      if (reserved(meal)) {
+        if (token || (previous && !wasGoal)) fail(403);
+        if (!isGoal(entry(meal))) fail(400);
+        if (!previous && [...meals.values()].some(row => isGoal(entry(row)))) fail(409);
+      } else if (wasGoal) fail(400);
       if (revision === 1) {
         while (created.length && created[0] <= time - 86400000) created.shift();
         if (
