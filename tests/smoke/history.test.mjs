@@ -110,13 +110,17 @@ test("cancellation, single approval, owner-bound receipts, concurrent save and r
   assert.equal(url.searchParams.get("error"), "access_denied");
   assert.equal(url.searchParams.get("state"), state);
   assert.ok(!url.searchParams.has("code"));
-  assert.equal((await b.post("consent_decide", { ticket, decision: "approve" })).status, 409);
+  assert.equal((await b.post("consent_decide", { ticket, decision: "approve_ongoing" })).status, 409);
   const flow = await beginRemote(t, origin);
   const agent = await flow.finish(await flow.approve(a));
-  assert.equal((await b.post("consent_decide", { ticket: flow.ticket, decision: "approve" })).status, 409);
+  assert.equal((await b.post("consent_decide", { ticket: flow.ticket, decision: "approve_ongoing" })).status, 409);
   const [grant] = (await a("grants_list")).grants;
   assert.equal(grant.client_name, "Test client");
   assert.ok(!("request_code" in grant));
+  assert.equal(grant.expires_at, null);
+  const [again] = (await a("grants_list")).grants;
+  assert.notEqual(again.id, grant.id);
+  assert.equal(again.connection_id, grant.connection_id);
   assert.equal((await b.post("revoke_access", { id: grant.id })).status, 404);
   assert.deepEqual((await b("grants_list")).grants, []);
   const other = await remote(t, origin, b, "client_secret_post");
@@ -141,6 +145,7 @@ test("cancellation, single approval, owner-bound receipts, concurrent save and r
     a("revoke_access", { id: grant.id }),
   ]);
   const rows = await a("history", range("2026-03-08"));
+  assert.deepEqual((await a("grants_list")).grants, []);
   assert.equal(rows.meals.length, attempt && !attempt.isError ? 1 : 0);
   if (rows.meals.length) assert.equal(rows.meals[0].id, JSON.parse(attempt.content[0].text).meal_id);
   for (const [op, args] of [

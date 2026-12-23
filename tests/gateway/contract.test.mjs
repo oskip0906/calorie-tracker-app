@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createGateway } from "../../scripts/gateway.mjs";
 
 const meal = {
@@ -158,6 +158,45 @@ test("pairing throttle, five minute requests and 24 hour grants", async (t) => {
   assert.equal(await check(), 200);
   advance(1);
   assert.equal(await check(), 401);
+});
+
+test("ongoing approvals bind the name to the grant and rotate a single digest across pruning", async (t) => {
+  const { call, ok, advance } = await setup(t);
+  await ok("profile_set", { timezone: "UTC" });
+  const digest = (s) => createHash("sha256").update(s).digest("hex");
+  const tag = (s) => digest(s).slice(0, 10);
+  const [token, first, next, last] = ["a", "b", "c", "d"].map((s) => s.repeat(64));
+  const name = "🥗".repeat(120);
+  const client_name = `M2:${tag(token)}:${digest(first)}:${name}`;
+  assert.equal([...client_name].length, 199);
+  const { request_code: code } = await ok("agent_request_access", { client_name }, token, true);
+  const review = await ok("connection_request", { code, decision: "review" });
+  assert.equal(review.client_name, client_name);
+  const approved = await ok("connection_request", { code, decision: "approve" });
+  assert.equal(approved.client_name, name);
+  assert.equal(approved.expires_at, "9999-12-31T23:59:59.000Z");
+  const rotate = (current, replacement) => call(
+    "agent_request_access",
+    { client_name: `MR2:${tag(current)}:${digest(replacement)}` },
+    current,
+    true,
+  );
+  const [issued, pending] = await rotate(first, next);
+  assert.equal(issued, 200);
+  assert.equal((await ok("agent_status", {}, first, true)).status, "pending");
+  assert.equal((await ok("grants_list")).grants.length, 1);
+  advance(48 * 3600_000);
+  assert.equal((await call("connection_request", { code: pending.request_code, decision: "review" }))[0], 404);
+  assert.equal((await rotate(first, last))[0], 409);
+  assert.equal((await rotate(next, last))[0], 200);
+  assert.equal((await ok("agent_status", {}, token, true)).expires_at, approved.expires_at);
+  await ok("revoke_access", { code });
+  assert.equal((await rotate(last, first))[0], 409);
+  assert.equal((await call("agent_status", {}, token, true))[0], 401);
+  // A name tagged with a different token cannot create an ongoing grant.
+  const other = await ok("agent_request_access", { client_name }, "e".repeat(64), true);
+  const finite = await ok("connection_request", { code: other.request_code, decision: "approve" });
+  assert.equal(Date.parse(finite.expires_at) - Date.parse(other.expires_at), 86400_000 - 300_000);
 });
 
 test("gateway ownership, history, pairing and durable receipts", async (t) => {

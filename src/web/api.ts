@@ -99,6 +99,8 @@ export function createClient(
 
   return {
     verify,
+    // Keep confirmed revocations across visits to Agents in this login.
+    revokedConnections: new Set<string>(),
     expiresAt: () => deadline,
     rpc<K extends keyof Methods>(operation: K, input: z.input<Methods[K]["input"]>) {
       return post<z.output<Methods[K]["output"]>>("/api/browser/" + operation, input);
