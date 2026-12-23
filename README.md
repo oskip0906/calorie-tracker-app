@@ -35,4 +35,4 @@ Configure the server variables in [`.env.example`](.env.example), including gate
 
 Set `APP_ORIGIN` to the public HTTPS origin without a trailing slash. Register `<APP_ORIGIN>/api/callback` with your OpenID Connect provider. For Google, use `OIDC_CLIENT_AUTH=client_secret_post`.
 
-Apply the [MCP migration](migrations/001_mcp_connections.sql) once for ongoing agent access. Build with `npm run build` and serve `public/` using the routes in [vercel.json](vercel.json).
+On a fresh tracker database, apply the SQL files in [migrations](migrations/) once in numeric order for ongoing agent access and daily goals. Build with `npm run build` and serve `public/` using the routes in [vercel.json](vercel.json).
