@@ -2,6 +2,9 @@ import express, { type ErrorRequestHandler, type Express, type RequestHandler } 
 import { createAuth } from "./auth.js";
 import type { Settings } from "./config.js";
 import { createGatewayClient } from "./gateway.js";
+import { createOAuth } from "./oauth.js";
+import { createMealServer } from "../mcp/main.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { inputLimit } from "../shared/http.js";
 
 export function createApp(settings: Settings, staticRoot?: string) {
@@ -11,9 +14,11 @@ export function createApp(settings: Settings, staticRoot?: string) {
 }
 
 function createRuntime(settings: Settings) {
+  const gateway = createGatewayClient(settings);
   return {
     host: new URL(settings.APP_ORIGIN).host,
-    gateway: createGatewayClient(settings),
+    gateway,
+    oauth: createOAuth(settings, gateway),
     auth: createAuth(settings),
   };
 }
@@ -53,14 +58,16 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
   const checkOrigin: RequestHandler = (req, res, next) => runtime().auth.checkOrigin(req, res, next);
   app.get("/api/login", checkRequest, parseJson, checkOrigin, (req, res) => runtime().auth.login(req, res));
   app.get("/api/callback", checkRequest, parseJson, (req, res) => runtime().auth.callback(req, res));
-  app.get("/api/session", checkRequest, parseJson, checkOrigin, (req, res) => runtime().auth.session(req, res));
+  app.get("/api/session", checkRequest, parseJson, checkOrigin, (req, res) =>
+    runtime().auth.session(req, res),
+  );
   app.post("/api/logout", checkRequest, parseJson, (req, res) => runtime().auth.logout(req, res));
   app.route("/api/browser/:name").post(checkRequest, parseJson, async (req, res) => {
-    const { auth, gateway } = runtime();
+    const { auth, oauth } = runtime();
     const identity = await auth.authorizeBrowser(req, res);
     if (!identity) return;
     const name = req.params.name;
-    let result = await gateway(name, req.body, { idToken: identity.idToken });
+    let result = await oauth.browserCall(name, req.body, identity.idToken);
     if (result.status === 401) {
       const idToken = await identity.onRejection();
       if (idToken) {
@@ -70,25 +77,71 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
           res.status(502).json({ error: "unavailable" });
           return;
         }
-        result = await gateway(name, req.body, { idToken });
+        result = await oauth.browserCall(name, req.body, idToken);
       }
       if (result.status === 401) identity.clear();
     }
     res.status(result.status).json(result.body);
   });
-  app.route("/api/agent/:name").post(checkRequest, parseJson, async (req, res) => {
-    const agentToken = req.get("X-Agent-Token") ?? "";
+  app.get(
+    ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"],
+    checkRequest,
+    (_req, res) => {
+      res.set("Access-Control-Allow-Origin", "*").json(runtime().oauth.protectedResource);
+    },
+  );
+  app.get("/.well-known/oauth-authorization-server", checkRequest, (_req, res) => {
+    res.set("Access-Control-Allow-Origin", "*").json(runtime().oauth.issuer);
+  });
+  // A remote navigation can start consent. Only the same-origin, signed-in
+  // browser API above can actually make a decision.
+  app.get("/oauth/authorize", checkRequest, (req, res) => runtime().oauth.authorize(req, res));
+  const protocol: RequestHandler = (req, res, next) => {
     if (
-      req.headers.origin ||
-      req.headers.cookie ||
-      req.get("Sec-Fetch-Site") ||
-      !/^[a-f0-9]{64}$/.test(agentToken)
+      req.headers.host !== runtime().host ||
+      req.get("X-Agent-Token") !== undefined ||
+      req.headers.cookie !== undefined ||
+      req.get("X-CSRF-Token") !== undefined
     ) {
-      res.status(401).json({ error: "unauthorized" });
+      res.status(400).json({ error: "invalid_request" });
       return;
     }
-    const result = await runtime().gateway(req.params.name, req.body, { agentToken });
-    res.status(result.status).json(result.body);
+    if (req.headers.origin !== undefined && req.headers.origin !== runtime().oauth.origin) {
+      res.status(403).json({ error: "forbidden" });
+      return;
+    }
+    next();
+  };
+  app.post(
+    "/oauth/register",
+    checkRequest,
+    protocol,
+    express.json({ limit: 16384, inflate: false }),
+    (req, res) => runtime().oauth.register(req, res),
+  );
+  app.post(
+    "/oauth/token",
+    protocol,
+    express.urlencoded({ extended: false, parameterLimit: 24, limit: 16384, inflate: false }),
+    (req, res) => runtime().oauth.token(req, res),
+  );
+  app.all("/mcp", protocol, parseJson, async (req, res) => {
+    const { gateway, oauth } = runtime();
+    const grant = await oauth.bearer(req, res);
+    if (!grant) return;
+    if (req.method !== "POST") {
+      res.set("Allow", "POST").status(405).end();
+      return;
+    }
+    if (!req.is("application/json") || !req.body || Array.isArray(req.body)) {
+      res.status(400).json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } });
+      return;
+    }
+    const server = createMealServer(gateway, grant.agentToken, grant.status);
+    const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
+    res.once("close", () => void server.close());
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
   });
   if (staticRoot) app.use(checkRequest, express.static(staticRoot));
   app.use((_req, res) => {

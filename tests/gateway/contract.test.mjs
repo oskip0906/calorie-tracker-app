@@ -148,6 +148,11 @@ test("pairing throttle, five minute requests and 24 hour grants", async (t) => {
     [404, { error: "not_found" }],
   );
   assert.equal((await pair(60))[0], 200);
+  // An unapproved reservation is no longer unique after expiry or cancellation.
+  const [reused, next] = await pair(1);
+  assert.equal(reused, 200);
+  await ok("connection_request", { code: next.request_code, decision: "cancel" });
+  assert.equal((await pair(1))[0], 200);
   const check = async () => (await call("agent_status", {}, "0".repeat(64), true))[0];
   advance(86400000 - 2);
   assert.equal(await check(), 200);

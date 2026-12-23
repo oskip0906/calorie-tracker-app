@@ -2,7 +2,7 @@
 // independent state and validates provider tokens separately from the app.
 import express from "express";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { agent, browser } from "../dist/shared/operations.js";
+import { agent, gatewayBrowser as browser } from "../dist/shared/operations.js";
 import { inputLimit, outputLimit } from "../dist/shared/http.js";
 
 const digest = (text) => createHash("sha256").update(text).digest("hex");
@@ -66,12 +66,11 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
   const app = express();
   const accounts = new Map();
   const grants = new Map();
-  const usedTokens = new Set();
   const attempts = [];
   let pending = 0;
 
   function pair(key, name, time) {
-    if (usedTokens.has(key)) fail(409);
+    if (grants.has(key)) fail(409);
     while (attempts.length && attempts[0] <= time - 60000) attempts.shift();
     if (attempts.length >= 60 || grants.size >= 1000) fail(429);
     attempts.push(time);
@@ -81,7 +80,6 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
     } while ([...grants.values()].some((grant) => grant.code === code));
     const expires = time + 5 * 60000;
     grants.set(key, { code, name, expires });
-    usedTokens.add(key);
     return { request_code: code, expires_at: iso(expires) };
   }
 
@@ -89,7 +87,9 @@ export function createGateway({ clientId, clientSecret, appKey, verifyIdentity, 
   // revoke can run before or after a save, never between its write and receipt.
   function operate(op, body, owner, token) {
     const time = now();
-    for (const [key, grant] of grants) if (!grant.owner && grant.expires <= time) grants.delete(key);
+    // As on the deployed gateway, a pending token is unique only until pruning.
+    for (const [key, grant] of grants)
+      if (!grant.owner && (grant.canceled || grant.expires <= time)) grants.delete(key);
     if (token) {
       const key = digest(token);
       if (op === "agent_request_access") return pair(key, body.client_name, time);

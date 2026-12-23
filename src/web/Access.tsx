@@ -10,27 +10,44 @@ export type Access =
   | "failed"
   | { db: Client; zone: string | null; denied?: boolean };
 
-// The adapter's original pairing URL is a public contract. Carry only a
-// well-formed request across the provider redirect, never a return URL.
-export const pairing = /^#connections\/([0-9A-F]{12})$/;
-const pending = "connection-request";
+const pending = "authorization-ticket";
+const fragmentTicket = () => /^#authorize=([A-Za-z0-9_.-]{1,8192})$/.exec(location.hash)?.[1];
 
-export function restorePairing() {
+// The signed request is local to this tab. The provider only ever sees the
+// normal sign-in callback. Never use a client-supplied return URL here.
+export function captureAuthorization() {
+  if (new URLSearchParams(location.search).get("signin") === "failed") return clearAuthorization();
+  const ticket = fragmentTicket();
+  if (!ticket) return;
   try {
-    const hash = sessionStorage.getItem(pending);
-    sessionStorage.removeItem(pending);
-    if (!location.hash && hash && pairing.test(hash)) history.replaceState(null, "", hash);
+    sessionStorage.setItem(pending, ticket);
+    history.replaceState(history.state, "", location.pathname + location.search);
   } catch {
-    // The code can also be entered in Agents after sign-in.
+    // A signed-in user can still review the request from the fragment.
   }
 }
 
-function signIn() {
+export function authorizationTicket() {
+  // Writes can fail even when storage is readable. Prefer the current request.
+  const ticket = fragmentTicket();
+  if (ticket) return ticket;
   try {
-    if (pairing.test(location.hash)) sessionStorage.setItem(pending, location.hash);
+    return sessionStorage.getItem(pending) ?? "";
   } catch {
-    // Browser storage is optional.
+    return "";
   }
+}
+
+export function clearAuthorization() {
+  try {
+    sessionStorage.removeItem(pending);
+  } catch {
+    // Storage may be disabled.
+  }
+  if (location.hash.startsWith("#authorize=")) history.replaceState(history.state, "", "/");
+}
+
+function signIn() {
   location.assign("/api/login");
 }
 
@@ -49,6 +66,7 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
   const [zoneError, setZoneError] = useState("");
   const failed = new URLSearchParams(location.search).get("signin") === "failed";
   const locked = busy || !online;
+  const connecting = !!authorizationTicket();
   const description = (
     <p className="muted">Calorie Tracker lets you log meals, add up calories and review your history.</p>
   );
@@ -96,9 +114,19 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
         ) : typeof access === "string" ? (
           <>
             <Heading>
-              {access === "expired" ? "Session expired" : failed ? "Sign-in failed" : "Your meal journal"}
+              {access === "expired"
+                ? "Session expired"
+                : failed
+                  ? "Sign-in failed"
+                  : connecting
+                    ? "Connect your agent"
+                    : "Your meal journal"}
             </Heading>
-            {description}
+            {connecting ? (
+              <p>Sign in to review the request. Your agent can only access your journal after you approve.</p>
+            ) : (
+              description
+            )}
             {failed && (
               <Notice kind="bad">Sign-in was canceled or unavailable. Try again when you’re ready.</Notice>
             )}
@@ -151,7 +179,9 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
           </>
         )}
         {typeof access === "string" && access !== "loading" && (
-          <a className="text-link" href="/privacy.html">Privacy</a>
+          <a className="text-link" href="/privacy.html">
+            Privacy
+          </a>
         )}
       </div>
     </section>

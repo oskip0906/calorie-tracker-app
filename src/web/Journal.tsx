@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import type { Entry, Period } from "../shared/meal.js";
 import type { Theme } from "./appearance.js";
-import { pairing } from "./Access.js";
+import { authorizationTicket } from "./Access.js";
 import { Agents, Settings } from "./Connections.js";
 import { Icon } from "./Icon.js";
 import { DateControls, DailyEstimates, MealList, Summary } from "./Meals.js";
@@ -12,16 +12,15 @@ import { readPage, today } from "./history.js";
 const Editor = lazy(() => import("./Editor.js").then(({ Editor }) => ({ default: Editor })));
 const views = { journal: "Journal", history: "History", agents: "Agents", settings: "Settings" };
 type View = keyof typeof views;
-type Route = { view: View; day: string; code: string };
+type Route = { view: View; day: string; ticket: string };
 type Position = { expanded: string[]; pages: number; scroll: number; target: string };
 type Outcome = { text: string; moved?: string; warning?: boolean };
 
 function initial(zone: string): Route {
-  const code = pairing.exec(location.hash)?.[1] ?? "";
+  const ticket = authorizationTicket();
   const hash = location.hash.slice(1).toLowerCase();
-  const view =
-    code || hash === "connections" ? "agents" : Object.hasOwn(views, hash) ? (hash as View) : "journal";
-  return { view, day: history.state?.day ?? today(zone), code };
+  const view = ticket ? "agents" : Object.hasOwn(views, hash) ? (hash as View) : "journal";
+  return { view, day: history.state?.day ?? today(zone), ticket };
 }
 
 type JournalProps = {
@@ -36,7 +35,7 @@ type JournalProps = {
 export function Journal({ db, initialZone, online, navigation, theme, setTheme }: JournalProps) {
   const [zone, setZone] = useState(initialZone);
   const [route, setRoute] = useState(() => initial(zone));
-  const { day, view, code } = route;
+  const { day, view, ticket } = route;
   const week = view === "history";
   const reading = week || view === "journal";
   const [data, setData] = useState<Period>();
@@ -52,14 +51,17 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   // Keep meal IDs and scroll targets in this session's component, out of URLs and browser storage.
   const positions = useRef(new Map<number, Position>());
   const pages = useRef(0);
+  const version = useRef("");
 
   const load = useCallback(
-    async (previous?: Period, count = 1, after?: string) => {
+    async (previous?: Period, count = 1, after?: string, quiet = false) => {
       if (!reading || !navigator.onLine) return;
       const seq = ++request.current;
-      setBusy(true);
-      setFailure(null);
-      announce("");
+      if (!quiet) {
+        setBusy(true);
+        setFailure(null);
+        announce("");
+      }
       let rows = previous;
       let pageCount = previous ? pages.current : 0;
       try {
@@ -74,6 +76,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
             void load();
             return;
           }
+          if (quiet && i === 0 && page.version === version.current) return;
           rows = page;
           pageCount++;
           if (!rows.has_more) break;
@@ -84,6 +87,8 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         restore.current = undefined;
         const initialRead = pages.current === 0;
         pages.current = pageCount;
+        version.current = rows.version;
+        setFailure(null);
         setData(rows);
         setZone(rows.timezone);
         setChecked(new Date().toISOString());
@@ -108,11 +113,11 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
             window.scrollTo(0, saved.scroll);
             document.getElementById(saved.target)?.focus({ preventScroll: true });
           });
-        } else {
+        } else if (!quiet) {
           announce(week ? "History up to date." : "Journal up to date.");
         }
       } catch {
-        if (seq === request.current) {
+        if (seq === request.current && !quiet) {
           setFailure(previous ? "more" : "read");
           if (pages.current)
             announce(
@@ -120,7 +125,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
             );
         }
       } finally {
-        if (seq === request.current) setBusy(false);
+        if (seq === request.current && !quiet) setBusy(false);
       }
     },
     [day, reading, week, db],
@@ -157,7 +162,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       focus("heading");
       return;
     }
-    navigate({ view: next, day: date, code: "" });
+    navigate({ view: next, day: date, ticket: "" });
   }
   useEffect(() => {
     const pop = () => {
@@ -174,6 +179,26 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       request.current++;
     };
   }, [route, online, load]);
+
+  useEffect(() => {
+    if (!online || !reading || editor || busy || failure) return;
+    let refreshing = false;
+    const refreshQuietly = () => {
+      if (refreshing || document.hidden || !navigator.onLine) return;
+      refreshing = true;
+      void load(undefined, pages.current || 1, undefined, true).finally(() => {
+        refreshing = false;
+      });
+    };
+    const timer = window.setInterval(refreshQuietly, 15000);
+    window.addEventListener("focus", refreshQuietly);
+    document.addEventListener("visibilitychange", refreshQuietly);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refreshQuietly);
+      document.removeEventListener("visibilitychange", refreshQuietly);
+    };
+  }, [online, reading, editor, busy, failure, load]);
 
   function edit(entry: Entry | null, remove = false) {
     history.pushState({ ...history.state, day, editing: true }, "");
@@ -238,7 +263,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       )}
       {!reading && offline}
       {view === "agents" ? (
-        <Agents key={code} db={db} zone={zone} online={online} code={code} />
+        <Agents key={ticket} db={db} zone={zone} online={online} ticket={ticket} />
       ) : view === "settings" ? (
         <Settings
           db={db}

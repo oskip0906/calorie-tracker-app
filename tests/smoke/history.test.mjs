@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { beginRemote, remote } from "../remote.mjs";
 import { fixture } from "../helpers.mjs";
 
 const meal = {
@@ -13,23 +14,6 @@ const meal = {
   ],
 };
 const range = (ending, week = false) => ({ ending, week, cursor_time: null, cursor_id: null });
-
-async function request(origin) {
-  const token = randomBytes(32).toString("hex");
-  const post = (op, input = {}) =>
-    fetch(origin + "/api/agent/" + op, {
-      method: "POST",
-      headers: { "X-Agent-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    });
-  async function call(op, input) {
-    const result = await post(op, input);
-    assert.equal(result.status, 200, op);
-    return result.json();
-  }
-  const { request_code: code } = await call("agent_request_access", { client_name: "Example" });
-  return Object.assign(call, { code, post });
-}
 
 test("accounts retain separate histories, strict inputs and revision checks across sign-ins", async (t) => {
   const { signIn } = await fixture(t);
@@ -120,44 +104,53 @@ test("cancellation, single approval, owner-bound receipts, concurrent save and r
   const a = await signIn(),
     b = await signIn("bob");
   for (const user of [a, b]) await user("profile_set", { timezone: "UTC" });
-  const canceled = await request(origin);
-  await a("connection_request", { code: canceled.code, decision: "cancel" });
-  assert.equal(
-    (await b.post("connection_request", { code: canceled.code, decision: "approve" })).status,
-    404,
-  );
-  assert.equal((await canceled.post("agent_status")).status, 401);
-  const agent = await request(origin),
-    other = await request(origin);
-  const code = agent.code;
-  await b("connection_request", { code, decision: "review" });
-  await a("connection_request", { code, decision: "approve" });
-  assert.equal((await b.post("connection_request", { code, decision: "approve" })).status, 404);
-  assert.equal((await b.post("revoke_access", { code })).status, 404);
+  const { ticket, state } = await beginRemote(t, origin);
+  const cancel = await a("consent_decide", { ticket, decision: "cancel" });
+  const url = new URL(cancel.redirect_uri);
+  assert.equal(url.searchParams.get("error"), "access_denied");
+  assert.equal(url.searchParams.get("state"), state);
+  assert.ok(!url.searchParams.has("code"));
+  assert.equal((await b.post("consent_decide", { ticket, decision: "approve" })).status, 409);
+  const flow = await beginRemote(t, origin);
+  const agent = await flow.finish(await flow.approve(a));
+  assert.equal((await b.post("consent_decide", { ticket: flow.ticket, decision: "approve" })).status, 409);
+  const [grant] = (await a("grants_list")).grants;
+  assert.equal(grant.client_name, "Test client");
+  assert.ok(!("request_code" in grant));
+  assert.equal((await b.post("revoke_access", { id: grant.id })).status, 404);
   assert.deepEqual((await b("grants_list")).grants, []);
-  await b("connection_request", { code: other.code, decision: "approve" });
-  const operation_id = randomUUID();
-  const save = () => agent("agent_save", { operation_id, meal });
+  const other = await remote(t, origin, b, "client_secret_post");
+  const { draft_id, operation_id } = await agent("preview_meal", meal);
+  const save = () => agent("save_meal", { draft_id, confirmed: true });
+  await other("save_meal", { draft_id, confirmed: true }, true);
   const [one, two] = await Promise.all([save(), save()]);
   assert.deepEqual(one, two);
   assert.equal((await a("history", range("2026-03-08"))).meals.length, 1);
-  assert.equal((await other("agent_operation_status", { operation_id })).status, "unknown");
+  assert.equal((await other("operation_status", { operation_id })).status, "unknown");
   await a("meal_delete", { id: one.meal_id, revision: 1 });
   assert.deepEqual(await save(), one);
   assert.equal((await a("history", range("2026-03-08"))).meals.length, 0);
+  const next = await agent("preview_meal", meal);
   const [attempt] = await Promise.all([
-    agent.post("agent_save", { operation_id: randomUUID(), meal }),
-    a("revoke_access", { code }),
+    agent.client
+      .callTool({ name: "save_meal", arguments: { draft_id: next.draft_id, confirmed: true } })
+      .catch((error) => {
+        assert.equal(error.code, 401);
+        return null;
+      }),
+    a("revoke_access", { id: grant.id }),
   ]);
-  assert.ok([200, 401].includes(attempt.status));
-  assert.equal((await a("history", range("2026-03-08"))).meals.length, Number(attempt.ok));
+  const rows = await a("history", range("2026-03-08"));
+  assert.equal(rows.meals.length, attempt && !attempt.isError ? 1 : 0);
+  if (rows.meals.length) assert.equal(rows.meals[0].id, JSON.parse(attempt.content[0].text).meal_id);
   for (const [op, args] of [
-    ["agent_status", {}],
-    ["agent_operation_status", { operation_id }],
-    ["agent_save", { operation_id, meal }],
-    ["agent_history", range("2026-03-08")],
+    ["connection_status", {}],
+    ["operation_status", { operation_id }],
+    ["save_meal", { draft_id, confirmed: true }],
+    ["get_day", { date: "2026-03-08" }],
   ])
-    assert.equal((await agent.post(op, args)).status, 401);
+    await assert.rejects(agent(op, args), { code: 401 });
+  assert.equal((await other("connection_status")).status, "connected");
 });
 
 for (const [timezone, previous, repeated, weekEnd, early, late] of [
@@ -170,12 +163,14 @@ for (const [timezone, previous, repeated, weekEnd, early, late] of [
     const { origin, signIn } = await fixture(t);
     const db = await signIn();
     await db("profile_set", { timezone });
-    const agent = await request(origin);
-    await db("connection_request", { code: agent.code, decision: "approve" });
+    const agent = await remote(t, origin, db);
     async function read(ending, week) {
       const browser = await db("history", range(ending, week));
-      const remote = await agent("agent_history", range(ending, week));
-      assert.deepEqual(remote, browser);
+      const { estimates, next_cursor, ...data } = await agent(week ? "get_history" : "get_day", {
+        date: ending,
+      });
+      assert.equal(next_cursor, null);
+      assert.deepEqual(data, browser);
       return browser;
     }
     const entry = (occurred_at, kcal) => ({ ...meal, occurred_at, items: [{ ...meal.items[0], kcal }] });

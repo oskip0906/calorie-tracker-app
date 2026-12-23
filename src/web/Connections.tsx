@@ -11,18 +11,19 @@ import {
   ZoneField,
   type Client,
 } from "./ui.js";
-import { providerName } from "./Access.js";
+import { clearAuthorization, providerName } from "./Access.js";
 import type { Theme } from "./appearance.js";
 import { Icon } from "./Icon.js";
 
+type AgentAction = "" | "approve" | "cancel" | "revoke";
 type Grant = {
-  request_code: string;
+  id: string;
   client_name: string;
   approved_at: string;
   expires_at: string;
   revoked_at: string | null;
 };
-type Pending = Pick<Grant, "request_code" | "client_name" | "expires_at">;
+type Pending = Pick<Grant, "client_name" | "expires_at"> & { redirect_uri: string };
 
 export function Consent({
   pending,
@@ -37,7 +38,7 @@ export function Consent({
   zone: string;
   now: number;
   online: boolean;
-  busy: string;
+  busy: AgentAction;
   close: () => void;
   decide: (action: "cancel" | "approve") => void;
 }) {
@@ -51,17 +52,17 @@ export function Consent({
         <>
           <ConfirmButton
             className="outline"
-            disabled={!!busy || !online || expired}
-            onClick={() => decide("cancel")}
+            disabled={!!busy || (!online && !expired)}
+            onClick={() => (expired ? close() : decide("cancel"))}
           >
-            Cancel request
+            {expired ? "Close" : busy === "cancel" ? "Canceling…" : "Cancel request"}
           </ConfirmButton>
           <ConfirmButton
             className="primary"
             disabled={!!busy || !online || expired}
             onClick={() => decide("approve")}
           >
-            {busy || "Allow for 24 hours"}
+            {busy === "approve" ? "Connecting…" : "Allow for 24 hours"}
           </ConfirmButton>
         </>
       }
@@ -69,10 +70,12 @@ export function Consent({
       <div className="stack tight">
         <h3>{pending.client_name}</h3>
         <span className="small">Name supplied by the agent · Unverified</span>
-        <strong className="code">{pending.request_code}</strong>
-        <p>Match the entire code in your agent.</p>
+        <p>Only allow access if you started this connection and recognize the return address.</p>
+        <p className="destination" dir="ltr">
+          {pending.redirect_uri}
+        </p>
         <p className="small">Request expires {stamp(pending.expires_at, zone)}</p>
-        {expired && <p role="alert">Request expired. Ask your agent for a new code.</p>}
+        {expired && <p role="alert">Request expired. Start again from your agent.</p>}
       </div>
       {!online && <Notice kind="warn">Reconnect to respond to this request.</Notice>}
       <hr className="rule" />
@@ -93,14 +96,17 @@ export function Agents({
   db,
   zone,
   online,
-  code,
+  ticket,
 }: {
   db: Client;
   zone: string;
   online: boolean;
-  code: string;
+  ticket: string;
 }) {
-  const [input, setInput] = useState(code);
+  const link = location.origin + "/mcp";
+  const linkField = useRef<HTMLInputElement>(null);
+  const [copyStatus, setCopyStatus] = useState("");
+  const closed = useRef(false);
   const [pending, setPending] = useState<Pending>();
   const [confirm, setConfirm] = useState<Grant>();
   const [grants, setGrants] = useState<Grant[]>([]);
@@ -108,11 +114,9 @@ export function Agents({
   const stale = listState === "stale";
   const listing = listState === "loading";
   const sequence = useRef(0);
-  const reviewedLink = useRef(false);
-  const [codeError, setCodeError] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState("");
+  const [busy, setBusy] = useState<AgentAction>("");
   const [now, setNow] = useState(Date.now());
 
   const list = useCallback(async () => {
@@ -141,72 +145,78 @@ export function Agents({
     return () => clearTimeout(timer);
   }, [grants, pending, now]);
 
-  function invalid(text: string) {
-    setCodeError(text);
-    focus("code");
-  }
   function uncertain(text: string) {
     sequence.current++;
     setListState("stale");
     setError(text);
-    focus("check-grants");
   }
-  async function request(decision: "review" | "approve" | "cancel", value: string) {
-    if (busy || !online) return;
-    if (!/^[0-9A-F]{12}$/.test(value)) return invalid("Enter all 12 characters. Use only 0–9 and A–F.");
-    if (pending && Date.parse(pending.expires_at) <= Date.now()) {
-      setNow(Date.now());
-      return;
-    }
-    setBusy("Checking request…");
-    setCodeError("");
+  function dismissError() {
     setError("");
-    setMessage("");
-    const r = await db.rpc("connection_request", { decision, code: value });
-    setBusy("");
-    if (r.error || r.data.request_code !== value) {
-      setPending(undefined);
-      if ([400, 404, 409].includes(r.status)) {
-        return invalid("Request unavailable, expired or already used. Ask your agent for a new code.");
-      }
-      if (r.status === 429) {
-        const outcome = {
-          review: "Couldn’t check this request.",
-          approve: "Agent access wasn’t approved.",
-          cancel: "The request wasn’t canceled.",
-        };
-        return invalid(`${outcome[decision]} ${limitAdvice} If the code expires, ask your agent for a new one.`);
-      }
-      if (decision === "review")
-        return invalid("Couldn’t check this request. Try again while the code is valid.");
-      return uncertain("The result is uncertain. Check agent access before requesting another code.");
-    }
-    if (decision === "review") {
-      setNow(Date.now());
-      setPending(r.data);
-    } else {
-      setPending(undefined);
-      setInput("");
-      setMessage(decision === "approve" ? "Agent access approved." : "Request canceled.");
-      if (decision === "approve") await list();
-      focus(decision === "approve" ? "check-grants" : "code");
-    }
+    focus(stale && online ? "check-grants" : "copy-link");
   }
   useEffect(() => {
-    if (code && online && !reviewedLink.current) {
-      reviewedLink.current = true;
-      history.replaceState(history.state, "", "#agents");
-      setInput(code);
-      void request("review", code);
+    if (!ticket || !online || pending || closed.current) return;
+    let current = true;
+    void db.rpc("consent_review", { ticket }).then((reply) => {
+      if (!current || closed.current) return;
+      if (reply.error) {
+        closed.current = true;
+        clearAuthorization();
+        setError("Couldn’t open this request. Start again from your agent.");
+        return;
+      }
+      setNow(Date.now());
+      setPending(reply.data);
+    });
+    return () => {
+      current = false;
+    };
+  }, [ticket, online, db, pending]);
+
+  useEffect(() => {
+    if (pending && Date.parse(pending.expires_at) <= now) clearAuthorization();
+  }, [pending, now]);
+
+  function closeRequest() {
+    closed.current = true;
+    clearAuthorization();
+    setPending(undefined);
+    focus("copy-link");
+  }
+
+  async function decide(decision: "approve" | "cancel") {
+    if (busy || !pending || !online) return;
+    if (Date.parse(pending.expires_at) <= Date.now()) return closeRequest();
+    setBusy(decision);
+    setError("");
+    const result = await db.rpc("consent_decide", { ticket, decision });
+    setBusy("");
+    closeRequest();
+    if (result.status === 429) {
+      return setError(`Access wasn’t granted. ${limitAdvice} Start again from your agent.`);
     }
-  }, [code, online]);
+    if (result.error)
+      return uncertain("Couldn’t confirm the result. Check agent access before reconnecting.");
+    location.assign(result.data.redirect_uri);
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopyStatus("Link copied. Paste it in your agent’s MCP settings.");
+    } catch {
+      linkField.current?.focus();
+      linkField.current?.select();
+      setCopyStatus("Copy the selected link using your device’s Copy command.");
+    }
+  }
 
   async function revoke() {
     if (!confirm || busy || !online) return;
-    setBusy("Revoking…");
+    setBusy("revoke");
     setError("");
     setMessage("");
-    const r = await db.rpc("revoke_access", { code: confirm.request_code });
+    const r = await db.rpc("revoke_access", { id: confirm.id });
     setBusy("");
     setConfirm(undefined);
     if (r.error) return uncertain("Revocation unconfirmed. Check agent access.");
@@ -223,57 +233,62 @@ export function Agents({
   return (
     <>
       <Heading>Agents</Heading>
-      {error && <Notice kind="bad">{error}</Notice>}
-      <div role="status">
-        {(busy || message) && <Notice kind={busy ? "" : "ok"}>{busy || message}</Notice>}
-      </div>
-      <div className="account">
-        <form
-          noValidate
-          className="panel stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void request("review", input);
-          }}
+      {error && (
+        <Modal
+          title="Agent access"
+          cancel={dismissError}
+          actions={
+            <>
+              <button type="button" data-first className="outline" onClick={dismissError}>
+                Close
+              </button>
+              {stale && online && (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    dismissError();
+                    void list().then(() => focus("check-grants"));
+                  }}
+                >
+                  Check agent access
+                </button>
+              )}
+            </>
+          }
         >
-          <h2>Pair an agent</h2>
-          <ol className="steps">
-            <li>Ask your agent for a pairing code.</li>
-            <li>Enter the code within 5 minutes.</li>
-            <li>Review the request before allowing access.</li>
-          </ol>
-          <label>
-            Pairing code
-            <input
-              className="code"
-              id="code"
-              required
-              spellCheck={false}
-              autoComplete="off"
-              autoCapitalize="characters"
-              value={input}
-              onChange={(e) => {
-                setInput(e.target.value.replace(/\s/g, "").toUpperCase());
-                setCodeError("");
-              }}
-              aria-invalid={!!codeError}
-              aria-describedby={codeError ? "code-error" : "code-hint"}
-            />
-            <span className="small" id="code-hint">
-              12 characters, using 0–9 and A–F
-            </span>
-          </label>
-          {codeError && (
-            <Notice kind="bad">
-              <span id="code-error">{codeError}</span>
-            </Notice>
-          )}
-          <div>
-            <button id="review-code" className="primary" disabled={locked}>
-              <Icon name="agents" /> Review request
-            </button>
+          <Notice kind="bad">{error}</Notice>
+        </Modal>
+      )}
+      <div role="status">{message && <Notice kind="ok">{message}</Notice>}</div>
+      <div className="account">
+        <section className="panel stack">
+          <h2>Connect an agent</h2>
+          <div className="stack tight">
+            <label htmlFor="mcp-link">MCP server URL</label>
+            <div className="row connection-link">
+              <input
+                id="mcp-link"
+                ref={linkField}
+                readOnly
+                value={link}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button id="copy-link" className="primary" onClick={copyLink}>
+                <Icon name="agents" /> Copy link
+              </button>
+            </div>
+            <p className="small" role="status">
+              {copyStatus}
+            </p>
           </div>
-        </form>
+          <ol className="steps">
+            <li>In your chat agent, add a remote MCP server and paste the link.</li>
+            <li>Sign in to Calorie Tracker and approve access for 24 hours.</li>
+            <li>Send a meal photo in chat. Check the estimate and confirm to save it to your journal.</li>
+          </ol>
+          <p className="small">Photos stay in chat. When access expires, reconnect with the same link.</p>
+        </section>
         <section className="panel stack" aria-busy={listing}>
           <div className="between">
             <h2>Agent access</h2>
@@ -304,7 +319,7 @@ export function Agents({
                 ? "Expired"
                 : "Connected";
             return (
-              <article className="record stack" key={g.request_code}>
+              <article className="record stack" key={g.id}>
                 <div className="between">
                   <h3>{g.client_name}</h3>
                   <span className="flag">
@@ -318,7 +333,6 @@ export function Agents({
                   <p className="small">
                     {state === "Connected" ? "Expires" : "Original expiry"} {stamp(g.expires_at, zone)}
                   </p>
-                  <p className="small">Request {g.request_code}</p>
                 </div>
                 {state === "Connected" && (
                   <div>
@@ -326,7 +340,7 @@ export function Agents({
                       className="danger-ink"
                       disabled={locked || stale || listing}
                       onClick={() => setConfirm(g)}
-                      aria-label={`Revoke access for ${g.client_name}, request ${g.request_code}`}
+                      aria-label={`Revoke access for ${g.client_name}, approved ${stamp(g.approved_at, zone)}`}
                     >
                       Revoke access
                     </button>
@@ -336,7 +350,7 @@ export function Agents({
             );
           })}
           <p className="small">
-            Each approval lasts 24 hours. Agent names are supplied by the agent and are unverified.
+            Agent names are unverified. Revoking access leaves your saved meals in place.
           </p>
         </section>
       </div>
@@ -347,11 +361,8 @@ export function Agents({
           now={now}
           online={online}
           busy={busy}
-          close={() => {
-            setPending(undefined);
-            focus("review-code");
-          }}
-          decide={(decision) => void request(decision, pending.request_code)}
+          close={closeRequest}
+          decide={decide}
         />
       )}
       {confirm && (
@@ -371,7 +382,7 @@ export function Agents({
                 Keep connected
               </button>
               <ConfirmButton className="danger" disabled={locked} onClick={revoke}>
-                {busy || "Revoke access"}
+                {busy ? "Revoking…" : "Revoke access"}
               </ConfirmButton>
             </>
           }
@@ -379,7 +390,6 @@ export function Agents({
           <div className="stack tight">
             <h3>{confirm.client_name}</h3>
             <p className="small">Approved {stamp(confirm.approved_at, zone)}</p>
-            <p className="small">Request {confirm.request_code}</p>
           </div>
           <p>An action already in progress may finish. Meals already saved will stay in your journal.</p>
         </Modal>

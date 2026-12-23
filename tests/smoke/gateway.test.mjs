@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createGatewayClient } from "../../dist/server/gateway.js";
 import express from "express";
 import { fixture } from "../helpers.mjs";
 
 test("gateway receives fixed paths, server credentials and only the selected identity", async (t) => {
   const calls = [];
-  const { origin, signIn } = await fixture(t, {
+  const { config, signIn } = await fixture(t, {
     gateway({ clientId, clientSecret, appKey, verifyIdentity }) {
       const app = express();
       app.use(express.json());
@@ -35,17 +35,11 @@ test("gateway receives fixed paths, server credentials and only the selected ide
   });
   const a = await signIn();
   await a("profile_get");
-  const send = (token, input = {}) =>
-    fetch(origin + "/api/agent/agent_status", {
-      method: "POST",
-      headers: { "X-Agent-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    });
-  const token = randomBytes(32).toString("hex");
-  assert.equal((await send(token)).status, 200);
-  assert.equal((await send("A".repeat(64))).status, 401);
-  assert.equal((await send("0".repeat(63))).status, 401);
-  assert.equal((await send(token, { token })).status, 400);
+  const gateway = createGatewayClient(config);
+  const grant = { agentToken: "a".repeat(64) };
+  assert.equal((await gateway("agent_status", {}, grant)).status, 200);
+  assert.equal((await gateway("agent_status", { token: grant.agentToken }, grant)).status, 400);
+  assert.equal((await gateway("profile_get", {}, grant)).status, 404);
   assert.equal(
     (
       await a.post("history", {

@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { fixture } from "../helpers.mjs";
 import { settings } from "../../dist/server/config.js";
 import test from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { resolve } from "node:path";
+import { remote } from "../remote.mjs";
 
 test("site serves only static assets and same-origin API, without public configuration", async (t) => {
   const { origin: base, config } = await fixture(t);
@@ -56,22 +54,13 @@ test("site serves only static assets and same-origin API, without public configu
   ])
     assert.throws(() => settings({ ...deployed, ...change }));
 });
-test("stdio lists the tools without a database and rejects unexpected inputs", async (t) => {
-  const client = new Client({ name: "Smoke", version: "1" });
-  await client.connect(
-    new StdioClientTransport({
-      command: process.execPath,
-      args: [resolve("dist/mcp/main.js")],
-      env: {
-        CALORIE_TRACKER_URL: "http://127.0.0.1:3000",
-        CALORIE_TRACKER_AGENT_FILE: resolve("dist/missing-grant"),
-      },
-    }),
-  );
-  t.after(() => client.close());
+test("the hosted SDK exposes only journal tools and rejects unexpected inputs", async (t) => {
+  const { origin, signIn } = await fixture(t);
+  const db = await signIn();
+  await db("profile_set", { timezone: "UTC" });
+  const { client } = await remote(t, origin, db);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    "connect",
     "connection_status",
     "get_day",
     "get_history",
