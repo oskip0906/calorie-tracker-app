@@ -49,10 +49,18 @@ The open journal checks for new meals every 15 seconds and when you return to th
 
 ## Connect a chat agent
 
-1. Open **Agents** and choose **Copy link**. Paste the URL into your chat agent’s settings for a remote MCP server. Use Streamable HTTP and OAuth if asked. The URL is the same for everyone, for example `https://your-tracker.example/mcp`. It contains no credentials.
-2. Start the connection in the agent. Sign in to Calorie Tracker and set your time zone if prompted. Check the return address on **Review agent access**. The agent supplies its own unverified name. If you recognize the request and want ongoing access, choose **Allow until revoked**.
-3. Send a meal photo to the agent in chat. Ask it to estimate each portion and show the meal, time and total. Correct any mistakes, then confirm to save. The tracker receives text and estimates. Photos stay with your chat provider.
-4. Check **Journal** on the meal’s local date. The open journal refreshes automatically.
+Use an agent that supports remote MCP with OAuth.
+
+1. Open **Agents** and choose **Copy link**. The URL is the same for everyone, for example `https://your-tracker.example/mcp`. It contains no credentials.
+2. In your agent’s **Tools** or **Connectors**, add a custom remote MCP server and paste the URL. Choose Streamable HTTP and OAuth if prompted.
+3. Sign in with the same account you use for your journal. Check the return address on **Review agent access**. The agent supplies its own unverified name. If you recognize the request and want ongoing access, choose **Allow until revoked**.
+4. Enable Calorie Tracker in the chat where you’ll send photos.
+
+There’s no universal keyword. Send a meal photo and try “Log this meal in Calorie Tracker”. Review the portions and calories, correct any mistakes, then confirm to save. Check **Journal** on the meal’s local date. The tracker receives text and estimates. Photos stay with your chat provider.
+
+If your agent supports custom instructions, open **Personal agent instructions (optional)** in **Agents** and choose **Copy instructions**. Paste the following into your agent’s settings.
+
+> When I send a meal photo, estimate the foods, portions and calories. Show me the meal time, items and total. Ask me to confirm before saving to Calorie Tracker. After saving, report the daily progress returned by the tracker.
 
 Ongoing access has no expiry. Your agent renews its credentials automatically, even after you sign out. Earlier approvals keep their original deadlines. Older pending requests and clients registered only for authorization codes still offer **Allow for 24 hours**. To switch, start a new connection with a client that supports refresh tokens and approve ongoing access.
 

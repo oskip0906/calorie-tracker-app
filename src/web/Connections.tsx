@@ -98,6 +98,100 @@ export function Consent({
   );
 }
 
+const instructions =
+  "When I send a meal photo, estimate the foods, portions and calories. " +
+  "Show me the meal time, items and total. Ask me to confirm before saving to Calorie Tracker. " +
+  "After saving, report the daily progress returned by the tracker.";
+
+function ConnectionGuide() {
+  const linkField = useRef<HTMLInputElement>(null);
+  const instructionField = useRef<HTMLTextAreaElement>(null);
+  const [feedback, setFeedback] = useState<{ target: "link" | "instructions"; message: string }>();
+
+  async function copy(target: "link" | "instructions") {
+    const field = target === "link" ? linkField.current : instructionField.current;
+    if (!field) return;
+    try {
+      await navigator.clipboard.writeText(field.value);
+      const message = target === "link"
+        ? "Link copied. Paste it in your agent’s MCP settings."
+        : "Instructions copied. Paste them in your agent’s custom instructions.";
+      setFeedback({ target, message });
+    } catch {
+      field.focus();
+      field.select();
+      setFeedback({ target, message: `Copy the selected ${target} using your device’s Copy command.` });
+    }
+  }
+
+  return (
+    <section className="panel stack">
+      <div className="stack tight">
+        <h2>Connect an agent</h2>
+        <p className="muted">Use an agent that supports remote MCP with OAuth.</p>
+      </div>
+      <div className="stack tight">
+        <label htmlFor="mcp-link">MCP server URL</label>
+        <div className="row connection-link">
+          <input
+            id="mcp-link"
+            ref={linkField}
+            readOnly
+            value={location.origin + "/mcp"}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <button id="copy-link" className="primary" onClick={() => copy("link")}>
+            <Icon name="agents" /> Copy link
+          </button>
+        </div>
+        <p className="small" role="status">
+          {feedback?.target === "link" && feedback.message}
+        </p>
+      </div>
+      <ol className="steps">
+        <li>Choose <strong>Copy link</strong> above.</li>
+        <li>
+          In your agent’s <strong>Tools</strong> or <strong>Connectors</strong>, add a custom remote
+          MCP server and paste the URL.
+        </li>
+        <li>Sign in with the same account you use for this journal. Check the return address and approve access.</li>
+        <li>Enable Calorie Tracker in the chat where you’ll send photos.</li>
+      </ol>
+      <hr className="rule" />
+      <div className="stack tight">
+        <h3>Log your first meal</h3>
+        <p>There’s no universal keyword. Send a meal photo and try “Log this meal in Calorie Tracker”.</p>
+        <p>Review the estimate, correct any details and confirm to save. Check <strong>Journal</strong> for the meal.</p>
+        <p className="small">Photos stay in chat.</p>
+      </div>
+      <details className="agent-instructions">
+        <summary>
+          Personal agent instructions (optional) <Icon name="down" />
+        </summary>
+        <div className="stack tight">
+          <label htmlFor="agent-instructions">Paste this into your agent’s custom instructions</label>
+          <textarea
+            id="agent-instructions"
+            ref={instructionField}
+            readOnly
+            rows={6}
+            value={instructions}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <div>
+            <button id="copy-instructions" className="outline" onClick={() => copy("instructions")}>
+              Copy instructions
+            </button>
+          </div>
+          <p className="small" role="status">
+            {feedback?.target === "instructions" && feedback.message}
+          </p>
+        </div>
+      </details>
+    </section>
+  );
+}
+
 export function Agents({
   db,
   zone,
@@ -109,9 +203,6 @@ export function Agents({
   online: boolean;
   ticket: string;
 }) {
-  const link = location.origin + "/mcp";
-  const linkField = useRef<HTMLInputElement>(null);
-  const [copyStatus, setCopyStatus] = useState("");
   const closed = useRef(false);
   const [pending, setPending] = useState<Pending>();
   const [confirm, setConfirm] = useState<Grant>();
@@ -222,17 +313,6 @@ export function Agents({
     location.assign(result.data.redirect_uri);
   }
 
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopyStatus("Link copied. Paste it in your agent’s MCP settings.");
-    } catch {
-      linkField.current?.focus();
-      linkField.current?.select();
-      setCopyStatus("Copy the selected link using your device’s Copy command.");
-    }
-  }
-
   async function revoke() {
     if (!confirm || busy || !online) return;
     setBusy("revoke");
@@ -291,33 +371,7 @@ export function Agents({
       )}
       <div role="status">{message && <Notice kind="ok">{message}</Notice>}</div>
       <div className="account">
-        <section className="panel stack">
-          <h2>Connect an agent</h2>
-          <div className="stack tight">
-            <label htmlFor="mcp-link">MCP server URL</label>
-            <div className="row connection-link">
-              <input
-                id="mcp-link"
-                ref={linkField}
-                readOnly
-                value={link}
-                onFocus={(e) => e.currentTarget.select()}
-              />
-              <button id="copy-link" className="primary" onClick={copyLink}>
-                <Icon name="agents" /> Copy link
-              </button>
-            </div>
-            <p className="small" role="status">
-              {copyStatus}
-            </p>
-          </div>
-          <ol className="steps">
-            <li>In your chat agent, add a remote MCP server and paste the link.</li>
-            <li>Sign in to Calorie Tracker and review the access request.</li>
-            <li>Send a meal photo in chat. Check the estimate and confirm to save it to your journal.</li>
-          </ol>
-          <p className="small">Photos stay in chat. You can revoke access here at any time.</p>
-        </section>
+        <ConnectionGuide />
         <section className="panel stack" aria-busy={listing}>
           <div className="between">
             <h2>Agent access</h2>
@@ -377,7 +431,8 @@ export function Agents({
             );
           })}
           <p className="small">
-            Agent names are unverified. Revoking access leaves your saved meals in place.
+            Agent names are unverified. Check the approval time, then choose <strong>Revoke access</strong>{" "}
+            and confirm to disconnect an agent. Your saved meals stay in place.
           </p>
         </section>
       </div>

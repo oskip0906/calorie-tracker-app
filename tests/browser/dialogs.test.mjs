@@ -522,6 +522,48 @@ test("copy link offers feedback and a selected fallback on mobile", async (t) =>
   );
 });
 
+test("the mobile agent guide explains setup and offers keyboard-accessible, copyable instructions", async (t) => {
+  const { run, until, key, size } = await journal(t, 320);
+  await run("document.querySelector('#nav-agents').click()");
+  await until("document.querySelector('.agent-instructions summary')");
+  const guide = await run("document.querySelector('.account').innerText");
+  assert.match(guide, /remote MCP with OAuth/);
+  assert.match(guide, /Tools or Connectors.*custom remote MCP server.*paste the URL/);
+  assert.match(guide, /same account.*approve access/);
+  assert.match(guide, /Enable Calorie Tracker in the chat/);
+  assert.match(guide, /no universal keyword.*Log this meal in Calorie Tracker/);
+  assert.match(guide, /Review the estimate.*confirm to save.*Journal/);
+  assert.match(guide, /Revoke access.*confirm to disconnect/);
+  assert.equal(await run("document.querySelectorAll('ol.steps li').length"), 4);
+  const field = "document.querySelector('#agent-instructions')";
+  assert.equal(await run("document.querySelector('.agent-instructions').open"), false);
+  await run("document.querySelector('.agent-instructions summary').focus()");
+  await key("Enter", 13);
+  await until("document.querySelector('.agent-instructions[open]')");
+  assert.ok(await run(`${field}.readOnly && ${field}.labels.length === 1`));
+  const instructions = await run(`${field}.value`);
+  assert.match(instructions, /^When I send a meal photo.*confirm before saving.*daily progress returned by the tracker/);
+  await run("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => window.copied = text}})");
+  await key("Tab", 9);
+  assert.equal(await run("document.activeElement.id"), "agent-instructions");
+  await key("Tab", 9);
+  assert.equal(await run("document.activeElement.id"), "copy-instructions");
+  await key("Enter", 13);
+  const status = "document.querySelector('.agent-instructions [role=status]').textContent";
+  await until(`${status}.includes('Instructions copied')`);
+  assert.equal(await run("window.copied"), instructions);
+  await run("navigator.clipboard.writeText = async () => { throw Error() }");
+  await run("document.querySelector('#copy-instructions').click()");
+  await until(`${status}.includes('Copy the selected instructions')`);
+  assert.equal(await run("document.activeElement.id"), "agent-instructions");
+  assert.equal(await run(`${field}.selectionStart`), 0);
+  assert.equal(await run(`${field}.selectionEnd`), instructions.length);
+  for (const width of [320, 768, 1280]) {
+    await size(width, 800);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
+  }
+});
+
 test("authorization survives sign-in and setup, requires a fresh decision and can be revoked by name", async (t) => {
   const { origin } = await fixture(t);
   const flow = await beginRemote(t, origin, "none", origin + "/privacy.html");

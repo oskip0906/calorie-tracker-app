@@ -667,6 +667,27 @@ td:last-child {
 .connection-link button {
   flex: 1 0 auto;
 }
+.agent-instructions summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  min-height: 46px;
+  border-radius: 12px;
+  color: var(--action);
+  background: var(--wash);
+  font-weight: 620;
+}
+.agent-instructions[open] summary svg {
+  transform: rotate(180deg);
+}
+.agent-instructions summary + div {
+  margin-top: 12px;
+}
+.agent-instructions textarea {
+  field-sizing: content;
+}
 .destination {
   font: 0.9375rem/1.5 Consolas, monospace;
   background: var(--wash);
