@@ -82,7 +82,7 @@ const holdGoal = `
 
 for (const [state, kcal, expected] of [
   ["set", 2200, "2,100 kcal left"],
-  ["unset", null, "Set a goal to see"],
+  ["unset", null, "Set goal"],
   ["warning", 200, "50% of daily goal reached"],
 ]) {
   test(`mobile meal controls stay usable and stationary while the goal loads (${state})`, async (t) => {
@@ -99,7 +99,7 @@ for (const [state, kcal, expected] of [
       });
     });
     const positions = () =>
-      run(`["#add:enabled", ".meal summary", ".meal footer button:enabled"]
+      run(`["#add:enabled", ".food-row", ".menu-trigger:enabled"]
         .map(selector => document.querySelector(selector).getBoundingClientRect().top)`);
     await until("window.release && document.querySelector('#add:enabled')");
     assert.equal(await run("document.body.innerText.includes('Daily goal unavailable')"), false);

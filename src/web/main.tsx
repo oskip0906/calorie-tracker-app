@@ -115,6 +115,7 @@ function App() {
     };
   }, [check, invalidate]);
 
+  const signedIn = typeof access === "object" && !!access.zone;
   return (
     <>
       <a
@@ -144,11 +145,11 @@ function App() {
           </button>
         </div>
       </header>
-      <main className="wrap" id="app" tabIndex={-1}>
-        {typeof access === "object" && access.zone && navigation ? (
+      <main className={signedIn ? "wrap" : "wrap wrap-access"} id="app" tabIndex={-1}>
+        {signedIn && navigation ? (
           <Journal
             db={access.db}
-            initialZone={access.zone}
+            initialZone={access.zone!}
             online={online}
             navigation={navigation}
             theme={theme}

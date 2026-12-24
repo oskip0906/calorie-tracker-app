@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { dailyProgress, type Goal } from "../shared/goal.js";
-import { ConfirmButton, limitAdvice, Modal, Notice, type Client } from "./ui.js";
 import { Icon } from "./Icon.js";
+import { ConfirmButton, focus, limitAdvice, Modal, Notice, type Client } from "./ui.js";
 
 const amount = (n: number) => n.toLocaleString("en-US") + " kcal";
 
@@ -21,68 +21,77 @@ export function DailyGoal({
   if (goal === undefined)
     return (
       <section className="goal" aria-label="Daily goal" aria-busy="true">
-        <div className="between">
-          <div>
-            <h3>Daily goal</h3>
-            <p className="small">Loading…</p>
-          </div>
-        </div>
-        <div className="skeleton" aria-hidden="true" />
+        <div className="skeleton goal-skeleton" aria-hidden="true" />
       </section>
     );
   if (goal === null)
     return (
       <div className="goal">
         <Notice kind="warn">
-          Daily goal unavailable.
+          Goal unavailable.
           <button disabled={disabled} onClick={retry}>
             Retry
           </button>
         </Notice>
       </div>
     );
-  const progress = goal.kcal && dailyProgress(goal.kcal, total);
+  const progress = goal.kcal ? dailyProgress(goal.kcal, total) : null;
+  const highWarn =
+    progress &&
+    (progress.over_kcal > 0 ||
+      progress.warning === "Daily goal reached" ||
+      progress.warning === "90% of daily goal reached");
+
   return (
-    <section className="goal" aria-label="Daily goal">
-      <div className="between">
-        <div className="goal-head">
-          <h3>Daily goal</h3>
-          <span className="small">{goal.kcal ? amount(goal.kcal) : "Optional"}</span>
-        </div>
+    <section
+      className={progress?.over_kcal ? "goal goal-over" : progress ? "goal" : "goal goal-unset"}
+      aria-label="Daily goal"
+    >
+      {!progress ? (
         <button
           id="daily-goal"
-          className="soft compact-btn"
+          className="soft"
           disabled={disabled}
           onClick={() => edit(goal)}
-          aria-label={goal.kcal ? "Edit daily goal" : "Set daily goal"}
+          aria-label="Set daily goal"
         >
-          <Icon name={goal.kcal ? "edit" : "add"} />
-          {goal.kcal ? "Edit" : "Set goal"}
+          <Icon name="target" />
+          <span>Set goal</span>
         </button>
-      </div>
-      <div role="status" aria-atomic="true">
-        {!progress && (
-          <p className="small goal-hint">Set a goal to see how many calories you have left each day.</p>
-        )}
-        {progress && (
-          <>
-            <progress
-              aria-label="Daily calorie goal"
-              aria-valuetext={amount(progress.logged_kcal) + " logged of " + amount(progress.goal_kcal)}
-              max={progress.goal_kcal}
-              value={Math.min(progress.logged_kcal, progress.goal_kcal)}
-            />
-            <div className="goal-status">
+      ) : (
+        <>
+          <div className="between goal-head">
+            <div className="goal-status" role="status" aria-atomic="true">
               <strong>
                 {progress.over_kcal
                   ? amount(progress.over_kcal) + " over"
                   : amount(progress.left_kcal) + " left"}
               </strong>
-              {progress.warning && <span className="goal-warning">{progress.warning}</span>}
+              <span className="small">of {amount(progress.goal_kcal)}</span>
             </div>
-          </>
-        )}
-      </div>
+            <button
+              id="daily-goal"
+              className="quiet compact-btn"
+              disabled={disabled}
+              onClick={() => edit(goal)}
+              aria-label="Edit daily goal"
+            >
+              Edit
+            </button>
+          </div>
+          <progress
+            aria-label="Daily calorie goal"
+            aria-valuetext={amount(progress.logged_kcal) + " logged of " + amount(progress.goal_kcal)}
+            max={progress.goal_kcal}
+            value={Math.min(progress.logged_kcal, progress.goal_kcal)}
+          />
+          {!progress.over_kcal && progress.warning && (
+            <span className={highWarn ? "goal-warning is-high" : "goal-warning"}>
+              {progress.warning}
+            </span>
+          )}
+        </>
+      )}
     </section>
   );
 }
@@ -157,42 +166,54 @@ export function GoalEditor({
       }
     >
       {clear ? (
-        <p>This removes your goal and daily warnings. Your meals stay in the journal.</p>
+        <p>Your logged foods stay in your journal.</p>
       ) : (
         <form
           id="goal-form"
           className="stack"
           onSubmit={(event) => {
             event.preventDefault();
-            if (invalid) setError("Enter a whole number from 1 to 999,999,999.");
-            else void save(Number(value));
+            if (invalid) {
+              setError("Enter a whole number from 1 to 999,999,999.");
+              focus("goal-kcal");
+            } else void save(Number(value));
           }}
         >
           <label>
-            Daily goal (kcal)
-            <input
-              data-first
-              id="goal-kcal"
-              inputMode="numeric"
-              autoComplete="off"
-              disabled={busy || reload}
-              value={value}
-              aria-invalid={!!error && invalid}
-              aria-describedby={error ? "goal-error" : "goal-help"}
-              onChange={(event) => {
-                setValue(event.target.value);
-                setError("");
-              }}
-            />
+            Daily target
+            <div className="kcal-input-wrap">
+              <input
+                data-first
+                id="goal-kcal"
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="2000"
+                disabled={busy || reload}
+                value={value}
+                aria-invalid={!!error && invalid}
+                aria-describedby={error && invalid ? "goal-error" : "goal-help"}
+                onChange={(event) => {
+                  setValue(event.target.value);
+                  setError("");
+                }}
+              />
+              <span className="input-suffix" aria-hidden="true">
+                kcal / day
+              </span>
+            </div>
+            {error && invalid && (
+              <span role="alert" className="correction" id="goal-error">
+                {error}
+              </span>
+            )}
           </label>
           <p id="goal-help" className="small">
-            Use a positive whole number. This goal applies to every day. Progress resets at midnight in your
-            journal time zone. Connected agents can read your goal and progress but can’t change your goal.
+            Resets at midnight. Connected agents can read your goal, not change it.
           </p>
         </form>
       )}
       {!online && <Notice kind="warn">Reconnect to change your goal.</Notice>}
-      {error && (
+      {error && (!invalid || clear || reload) && (
         <Notice kind="bad">
           <span id="goal-error">{error}</span>
         </Notice>
