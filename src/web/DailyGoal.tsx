@@ -1,97 +1,93 @@
 import { useState } from "react";
-import { dailyProgress, type Goal } from "../shared/goal.js";
-import { Icon } from "./Icon.js";
+import type { Goal } from "../shared/goal.js";
+import { daySummary } from "./progress.js";
 import { ConfirmButton, focus, limitAdvice, Modal, Notice, type Client } from "./ui.js";
 
-const amount = (n: number) => n.toLocaleString("en-US") + " kcal";
-
-export function DailyGoal({
-  goal,
-  total,
-  disabled,
-  edit,
-  retry,
-}: {
+type GoalProps = {
   goal: Goal | null | undefined;
-  total: number | null;
   disabled: boolean;
   edit: (goal: Goal) => void;
   retry: () => void;
-}) {
-  if (goal === undefined)
-    return (
-      <section className="goal" aria-label="Daily goal" aria-busy="true">
-        <div className="skeleton goal-skeleton" aria-hidden="true" />
-      </section>
-    );
-  if (goal === null)
-    return (
-      <div className="goal">
-        <Notice kind="warn">
-          Goal unavailable.
-          <button disabled={disabled} onClick={retry}>
-            Retry
-          </button>
-        </Notice>
-      </div>
-    );
-  const progress = goal.kcal ? dailyProgress(goal.kcal, total) : null;
-  const highWarn =
-    progress &&
-    (progress.over_kcal > 0 ||
-      progress.warning === "Daily goal reached" ||
-      progress.warning === "90% of daily goal reached");
+};
+
+export function DaySummary({
+  total,
+  count,
+  goal,
+  disabled,
+  edit,
+  retry,
+}: GoalProps & { total: number | null; count: number }) {
+  const target = goal?.kcal ?? null;
+  const { logged, difference, over, percent } = daySummary(total, target);
+  const amount = target?.toLocaleString("en-US");
 
   return (
-    <section
-      className={progress?.over_kcal ? "goal goal-over" : progress ? "goal" : "goal goal-unset"}
-      aria-label="Daily goal"
-    >
-      {!progress ? (
-        <button
-          id="daily-goal"
-          className="soft"
-          disabled={disabled}
-          onClick={() => edit(goal)}
-          aria-label="Set daily goal"
-        >
-          <Icon name="target" />
-          <span>Set goal</span>
-        </button>
-      ) : (
-        <>
-          <div className="between goal-head">
-            <div className="goal-status" role="status" aria-atomic="true">
-              <strong>
-                {progress.over_kcal
-                  ? amount(progress.over_kcal) + " over"
-                  : amount(progress.left_kcal) + " left"}
-              </strong>
-              <span className="small">of {amount(progress.goal_kcal)}</span>
-            </div>
-            <button
-              id="daily-goal"
-              className="quiet compact-btn"
-              disabled={disabled}
-              onClick={() => edit(goal)}
-              aria-label="Edit daily goal"
-            >
-              Edit
+    <section className="summary" aria-label="Daily total">
+      <div className="summary-side">
+        <p className="metric">
+          <strong className={logged === null ? "sum muted" : "sum"}>{logged ?? "–"}</strong>
+          <span className="unit">
+            kcal<span className="unit-more"> logged</span>
+          </span>
+        </p>
+        {total !== null && (
+          <p className="detail">
+            {count} {count === 1 ? "entry" : "entries"}
+          </p>
+        )}
+      </div>
+      <div className="summary-side goal" aria-busy={goal === undefined}>
+        {goal === undefined ? (
+          <div className="skeleton goal-skeleton" aria-hidden="true" />
+        ) : goal === null ? (
+          <p className="goal-target">
+            Goal unavailable
+            <button className="quiet" disabled={disabled} onClick={retry}>
+              Retry
             </button>
-          </div>
+          </p>
+        ) : target === null ? (
+          <p className="goal-target">
+            <button id="daily-goal" className="quiet accent" disabled={disabled} onClick={() => edit(goal)}>
+              Set daily goal
+            </button>
+          </p>
+        ) : (
+          <>
+            <p className="goal-target">
+              <span>
+                <b>{amount}</b> kcal target
+              </span>
+              <button
+                id="daily-goal"
+                className="quiet"
+                disabled={disabled}
+                onClick={() => edit(goal)}
+                aria-label="Edit daily goal"
+              >
+                Edit
+              </button>
+            </p>
+            <p className="detail" role="status" aria-atomic="true">
+              {difference !== null && `${difference} kcal ${over ? "over target" : "remaining"}`}
+            </p>
+          </>
+        )}
+      </div>
+      {/* Keep the bar's row in every state, so foods stay put while the goal loads. */}
+      <div className="goal-bar">
+        {target !== null && (
           <progress
             aria-label="Daily calorie goal"
-            aria-valuetext={amount(progress.logged_kcal) + " logged of " + amount(progress.goal_kcal)}
-            max={progress.goal_kcal}
-            value={Math.min(progress.logged_kcal, progress.goal_kcal)}
+            aria-valuetext={
+              logged === null ? "Not logged" : `${logged} of ${amount} kcal logged, ${percent}%`
+            }
+            max={target}
+            value={Math.min(total ?? 0, target)}
           />
-          {!progress.over_kcal && progress.warning && (
-            <span className={highWarn ? "goal-warning is-high" : "goal-warning"}>
-              {progress.warning}
-            </span>
-          )}
-        </>
-      )}
+        )}
+      </div>
     </section>
   );
 }
@@ -139,7 +135,7 @@ export function GoalEditor({
         <>
           {!clear && goal.kcal && !reload && (
             <button
-              className="danger-ink"
+              className="quiet danger-ink"
               disabled={busy}
               onClick={() => {
                 setError("");

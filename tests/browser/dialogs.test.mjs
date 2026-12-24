@@ -58,8 +58,8 @@ async function journal(t, width, seed = false, options) {
   async function open(mode) {
     await until("document.querySelector('.menu-trigger:enabled')");
     await run("document.querySelector('.menu-trigger').click()");
-    await until(`document.querySelector('.menu-popover button[aria-label^="${mode} "]')`);
-    await run(`document.querySelector('.menu-popover button[aria-label^="${mode} "]').click()`);
+    await until(`document.querySelector('.menu button[aria-label^="${mode} "]')`);
+    await run(`document.querySelector('.menu button[aria-label^="${mode} "]').click()`);
     await until("document.querySelector('.food-composer')");
   }
   return { ...page, db, entry, origin, fill, point, inlinePoint, open };
@@ -198,19 +198,18 @@ test("mobile daily goal validates, edits, syncs without meal changes and clears"
   }
   await fill("goal-kcal", "720");
   await click(await point("Save goal"));
-  await until(goal + "?.textContent.includes('50% of daily goal reached')");
+  await until(goal + "?.textContent.includes('360 kcal remaining')");
   assert.equal(await run("document.querySelector('progress').position"), 0.5);
-  assert.ok(await run(goal + ".textContent.includes('360 kcal left')"));
+  assert.match(await run("document.querySelector('progress').ariaValueText ?? document.querySelector('progress').getAttribute('aria-valuetext')"), /, 50%$/);
   await edit();
   await fill("goal-kcal", "300");
   await click(await point("Save goal"));
-  await until(goal + "?.textContent.includes('60 kcal over')");
+  await until(goal + "?.textContent.includes('60 kcal over target')");
   const saved = await db("goal_get");
   assert.equal(saved.kcal, 300);
   await db("goal_set", { ...saved, kcal: 400 });
   await run("window.dispatchEvent(new Event('focus'))");
-  await until(goal + "?.textContent.includes('90% of daily goal reached')");
-  assert.equal(await run("document.querySelectorAll('.goal-warning').length"), 1);
+  await until(goal + "?.textContent.includes('40 kcal remaining')");
   assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
   await run("document.querySelector('#nav-history').click()");
   await until("document.querySelector('table')");
@@ -220,9 +219,9 @@ test("mobile daily goal validates, edits, syncs without meal changes and clears"
   await edit();
   await run("document.querySelector('dialog .danger-ink').click()");
   await click(await point("Clear goal"));
-  await until("document.querySelector('[aria-label=\"Set daily goal\"]')");
+  await until("document.querySelector('#daily-goal')?.textContent === 'Set daily goal' && !document.querySelector('progress')");
   assert.equal((await db("goal_get")).kcal, null);
-  assert.equal(await run("document.querySelectorAll('.food-row').length"), 1);
+  assert.equal(await run("document.querySelectorAll('.menu-trigger').length"), 1);
 });
 
 test("an open journal rolls over at local midnight, preserving the goal", async (t) => {
@@ -243,9 +242,9 @@ test("an open journal rolls over at local midnight, preserving the goal", async 
     };`,
   });
   await send("Page.reload");
-  await until("document.querySelector('.goal-warning')?.textContent === 'Daily goal reached'");
-  await until("document.querySelector('.goal')?.textContent.includes('360 kcal left')");
-  assert.equal(await run("document.querySelector('.goal-warning')"), null);
+  await until("document.querySelector('.goal [role=status]')?.textContent === '0 kcal remaining'");
+  await until("document.body.innerText.includes('No entries for this day.')");
+  await until("document.querySelector('progress')");
   assert.equal(await run("document.querySelector('progress').value"), 0);
   assert.equal(await run("history.state.day"), "2026-03-09");
 });
@@ -253,10 +252,10 @@ test("an open journal rolls over at local midnight, preserving the goal", async 
 test("choosing the displayed date reloads newly saved foods", async (t) => {
   const { db, run, until, key } = await journal(t, 1280);
   await db("meal_create", { meal: singleMeal });
-  assert.equal(await run("document.querySelectorAll('.food-row').length"), 0);
+  assert.equal(await run("document.querySelectorAll('.menu-trigger').length"), 0);
   await run(`document.querySelector('input[aria-label^="Choose date"]').focus()`);
   await key("Enter", 13);
-  await until("document.querySelectorAll('.food-row').length === 1");
+  await until("document.querySelectorAll('.menu-trigger').length === 1");
   assert.ok(await run("document.body.innerText.includes('Soup')"));
 });
 
@@ -268,7 +267,7 @@ test("inline food entry saves with Enter and optional portion defaults cleanly o
     await fill("food0", "Banana");
     await fill("kcal0", "105");
     await key("Enter", 13);
-    await until("document.querySelectorAll('.food-row').length === 1");
+    await until("document.querySelectorAll('.menu-trigger').length === 1");
     assert.ok(await run("document.body.innerText.includes('Banana')"));
     assert.ok(await run("document.body.innerText.includes('1 serving')"));
     assert.ok(await run("document.body.innerText.includes('105')"));
@@ -603,7 +602,7 @@ test("discard, time zone and sign-out keep a safe first action", async (t) => {
   await run("document.querySelector('#add').click()");
   await until("document.querySelector('#food0')");
   await fill("food0", "Unsaved food");
-  await run("document.querySelector('.composer-submit button.outline').click()");
+  await run("document.querySelector('.composer-actions button.quiet').click()");
   await until("document.body.innerText.includes('Discard changes?')");
   assert.equal(await run("document.activeElement.textContent.trim()"), "Keep editing");
   assert.equal(await run(`${inlineAction}.disabled`), true);
@@ -644,7 +643,7 @@ test("the saved and system palettes apply before the app bundle loads", async (t
     assert.equal(await run("document.getElementById('root').childElementCount"), 0);
     assert.equal(
       await run("getComputedStyle(document.body).backgroundColor"),
-      expected === "dark" ? "rgb(40, 40, 40)" : "rgb(250, 248, 242)",
+      expected === "dark" ? "rgb(36, 38, 36)" : "rgb(250, 248, 242)",
     );
   }
 });

@@ -1,8 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Entry } from "../shared/meal.js";
-import { blankFood, makeDraft, occurrences, prepare } from "./draft.js";
+import {
+  blankFood,
+  decimal,
+  inspect,
+  makeDraft,
+  occurrences,
+  parseTime,
+  unfinished,
+} from "./draft.js";
 import { Icon } from "./Icon.js";
 import { ConfirmButton, focus, kcal, Notice, pretty, Review, stamp, type Client } from "./ui.js";
+
+// Holds back navigation while a draft is unsaved. Returns false when there is
+// nothing to lose, or keeps the callback until the person chooses Discard.
+export type DraftGuard = (proceed: () => void) => boolean;
+
+const monthDay = { month: "short", day: "numeric" } as const;
 
 type FormProps = {
   db: Client;
@@ -12,17 +26,17 @@ type FormProps = {
   entry: Entry | null;
   cancel: () => void;
   finish: (message: string, entry?: Entry, inspectDay?: string) => void;
+  guard?: RefObject<DraftGuard | undefined>;
 };
 
-export function FoodForm({ db, zone, date, online, entry, cancel, finish }: FormProps) {
+export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard }: FormProps) {
   const [base, setBase] = useState(entry);
   const [original, setOriginal] = useState(() => makeDraft(entry, date, zone));
   const [draft, setDraft] = useState(original);
   const [showMore, setShowMore] = useState(() => !!entry?.notes || (!!entry && original.day !== date));
-  const [discard, setDiscard] = useState(false);
+  const [discard, setDiscard] = useState<{ proceed?: () => void }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [field, setField] = useState("");
   const [recovery, setRecovery] = useState<"unconfirmed" | "conflict">();
   const [latest, setLatest] = useState<Entry>();
 
@@ -32,12 +46,32 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
   const isGrouped = grouped || items.length > 1;
   const formId = base ? `food-form-${base.id}` : "food-form-new";
   const formRef = useRef<HTMLFormElement>(null);
-  const foodInputRef = useRef<HTMLInputElement>(null);
+  const firstField = isGrouped ? "label" : "food0";
+
+  const { errors, meal } = inspect(draft, options);
+  // Explain wrong values where they are. Point out blanks once, beside Save.
+  const shown = (id: string) => errors.has(id) && !unfinished(draft, id);
+  const hint = dirty ? [...errors].find(([id]) => !shown(id))?.[1] : undefined;
+  const showDetails = showMore || shown("notes") || shown("day");
 
   useEffect(() => {
-    foodInputRef.current?.focus();
+    document.getElementById(firstField)?.focus({ preventScroll: true });
     formRef.current?.scrollIntoView({ block: "nearest" });
   }, []);
+
+  useEffect(() => {
+    if (!guard) return;
+    guard.current = (proceed) => {
+      if (busy) return true;
+      if (!dirty || recovery) return false;
+      setDiscard({ proceed });
+      focus("discard");
+      return true;
+    };
+    return () => {
+      guard.current = undefined;
+    };
+  }, [guard, dirty, busy, recovery]);
 
   useEffect(() => {
     function unload(event: BeforeUnloadEvent) {
@@ -51,43 +85,48 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
   }, [dirty, busy]);
 
   const parsedKcals = items
-    .map((item) => (/^(?:\d+|\d*\.\d{1,3})$/.test(item.kcal.trim()) ? Number(item.kcal) : NaN))
-    .filter((value) => Number.isFinite(value));
-  const liveTotal = parsedKcals.length ? parsedKcals.reduce((sum, value) => sum + value, 0) : null;
+    .filter((item) => decimal.test(item.kcal.trim()))
+    .map((item) => Number(item.kcal));
+  const liveTotal = parsedKcals.reduce((sum, value) => sum + value, 0);
 
   function update(change: Partial<typeof draft>) {
     setDraft((prev) => ({ ...prev, ...change }));
-    setField("");
     setError("");
   }
 
+  function setItem(index: number, change: Partial<typeof blankFood>) {
+    update({ items: items.map((item, i) => (i === index ? { ...item, ...change } : item)) });
+  }
+
   function fieldProps(id: string) {
-    return {
-      id,
-      "aria-invalid": id === field,
-      "aria-describedby": id === field ? "food-correction" : undefined,
-    };
+    const wrong = shown(id);
+    return { id, "aria-invalid": wrong, "aria-describedby": wrong ? id + "-error" : undefined };
   }
 
   function correction(id: string) {
     return (
-      id === field && (
-        <span role="alert" className="correction" id="food-correction">
-          {error}
+      shown(id) && (
+        <span role="alert" className="correction" id={id + "-error"}>
+          {errors.get(id)}
         </span>
       )
     );
   }
 
+  function keepEditing() {
+    setDiscard(undefined);
+    focus(firstField);
+  }
+
   function discardDraft() {
-    if (recovery || base !== entry) finish("Changes canceled.");
+    if (discard?.proceed) discard.proceed();
+    else if (recovery || base !== entry) finish("Changes canceled.");
     else cancel();
   }
 
   function requestClose() {
     if (busy) return;
-    if (discard) return setDiscard(false);
-    if (dirty && recovery !== "unconfirmed") return setDiscard(true);
+    if (dirty && recovery !== "unconfirmed") return setDiscard({});
     if (recovery) {
       finish(
         recovery === "conflict"
@@ -124,19 +163,10 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
     setLatest(undefined);
     setRecovery(undefined);
     setError("");
-    setField("");
   }
 
   async function submit() {
-    if (!online || busy || recovery || discard) return;
-    const meal = prepare(draft, options);
-    if ("error" in meal) {
-      if ((meal.field === "day" || meal.field === "notes") && !showMore) setShowMore(true);
-      setField(meal.field);
-      setError(meal.error);
-      focus(meal.field);
-      return;
-    }
+    if (!online || busy || recovery || discard || !meal) return;
 
     setBusy(true);
     setError("");
@@ -185,7 +215,7 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.preventDefault();
-            setDiscard(false);
+            keepEditing();
           }
         }}
       >
@@ -194,7 +224,7 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
           <span className="small">Your unsaved edits will be lost.</span>
         </p>
         <div className="inline-actions">
-          <button type="button" className="outline" autoFocus onClick={() => setDiscard(false)}>
+          <button id="discard" type="button" className="outline" autoFocus onClick={keepEditing}>
             Keep editing
           </button>
           <ConfirmButton className="danger" onClick={discardDraft}>
@@ -257,6 +287,59 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
     );
   }
 
+  const timeField = (
+    <label className="composer-time">
+      <span>Time</span>
+      <TimeInput {...fieldProps("time")} value={time} change={(time) => update({ time, choice: "" })} />
+      {correction("time")}
+    </label>
+  );
+  const itemFields = (i: number) => {
+    const item = items[i] ?? blankFood;
+    const name = (single: string, grouped: string) => (isGrouped ? grouped : single);
+    return (
+      <>
+        <label className="composer-food">
+          <span>Food</span>
+          <input
+            {...fieldProps("food" + i)}
+            aria-label={name("Food", `Food ${i + 1}`)}
+            required
+            autoComplete="off"
+            value={item.food}
+            onChange={(e) => setItem(i, { food: e.target.value })}
+          />
+          {correction("food" + i)}
+        </label>
+        <label className="composer-portion">
+          <span>Portion</span>
+          <input
+            {...fieldProps("portion" + i)}
+            aria-label={name("Portion", `Portion for food ${i + 1}`)}
+            autoComplete="off"
+            placeholder="Optional"
+            value={item.portion}
+            onChange={(e) => setItem(i, { portion: e.target.value })}
+          />
+          {correction("portion" + i)}
+        </label>
+        <label className="composer-kcal">
+          <span>Calories</span>
+          <input
+            {...fieldProps("kcal" + i)}
+            aria-label={name("Calories (kcal)", `Calories (kcal) for food ${i + 1}`)}
+            inputMode="decimal"
+            autoComplete="off"
+            required
+            value={item.kcal}
+            onChange={(e) => setItem(i, { kcal: e.target.value })}
+          />
+          {correction("kcal" + i)}
+        </label>
+      </>
+    );
+  };
+
   return (
     <form
       ref={formRef}
@@ -274,167 +357,55 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
         void submit();
       }}
     >
-      {error && !field && <Notice kind="bad">{error}</Notice>}
+      {error && <Notice kind="bad">{error}</Notice>}
       {!online && <Notice kind="warn">You’re offline. Reconnect to save.</Notice>}
 
-      {!isGrouped ? (
-        <div className="composer-grid">
-          <label className="composer-time">
-            <span className="sr">Time</span>
-            <input
-              {...fieldProps("time")}
-              type="time"
-              aria-label="Time"
-              required
-              value={time}
-              onChange={(e) => update({ time: e.target.value, choice: "" })}
-            />
-            {correction("time")}
-          </label>
-          <label className="composer-food">
-            <span className="sr">Food</span>
-            <input
-              {...fieldProps("food0")}
-              ref={foodInputRef}
-              type="text"
-              placeholder="Food (e.g. Greek yogurt)"
-              aria-label="Food"
-              required
-              value={items[0]?.food ?? ""}
-              onChange={(e) =>
-                update({
-                  items: [{ ...(items[0] ?? blankFood), food: e.target.value }],
-                })
-              }
-            />
-            {correction("food0")}
-          </label>
-          <label className="composer-portion">
-            <span className="sr">Portion</span>
-            <input
-              {...fieldProps("portion0")}
-              type="text"
-              placeholder="Portion (e.g. 1 cup)"
-              aria-label="Portion"
-              value={items[0]?.portion ?? ""}
-              onChange={(e) =>
-                update({
-                  items: [{ ...(items[0] ?? blankFood), portion: e.target.value }],
-                })
-              }
-            />
-            {correction("portion0")}
-          </label>
-          <label className="composer-kcal">
-            <span className="sr">Calories (kcal)</span>
-            <div className="kcal-input-wrap">
-              <input
-                {...fieldProps("kcal0")}
-                inputMode="decimal"
-                placeholder="0"
-                aria-label="Calories (kcal)"
-                required
-                value={items[0]?.kcal ?? ""}
-                onChange={(e) =>
-                  update({
-                    items: [{ ...(items[0] ?? blankFood), kcal: e.target.value }],
-                  })
-                }
-              />
-              <span className="input-suffix" aria-hidden="true">
-                kcal
-              </span>
-            </div>
-            {correction("kcal0")}
-          </label>
-          <div className="composer-submit">
-            <button type="button" className="outline" disabled={busy} onClick={requestClose}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={!online || busy || (!!base && !dirty)}
-            >
-              {busy ? "Saving…" : base ? "Save" : "Add"}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="stack">
-          <div className="grouped-head">
+      {isGrouped ? (
+        <>
+          <div className="composer-grid grouped-head">
             <label>
-              Entry name
+              <span>Entry name</span>
               <input
                 {...fieldProps("label")}
-                ref={foodInputRef}
                 required
+                autoComplete="off"
                 value={label}
                 onChange={(e) => update({ label: e.target.value })}
               />
               {correction("label")}
             </label>
-            <label>
-              Time
-              <input
-                {...fieldProps("time")}
-                type="time"
-                required
-                value={time}
-                onChange={(e) => update({ time: e.target.value, choice: "" })}
-              />
-              {correction("time")}
-            </label>
+            {timeField}
           </div>
-          <fieldset className="grouped-items">
-            <div className="between">
-              <legend>Items</legend>
-              {liveTotal !== null && <span className="small">≈{kcal(liveTotal)} kcal</span>}
+          <fieldset>
+            <legend className="sr">Items</legend>
+            <div className="composer-grid ingredient-head" aria-hidden="true">
+              <span>Food</span>
+              <span>Portion</span>
+              <span className="composer-kcal">Calories</span>
             </div>
-            {items.map((item, i) => (
-              <div className={items.length > 1 ? "ingredient" : "ingredient single-food"} key={i}>
-                {(["food", "portion", "kcal"] as const).map((key) => (
-                  <label key={key}>
-                    {{ food: `Food ${i + 1}`, portion: "Portion", kcal: "kcal" }[key]}
-                    <input
-                      {...fieldProps(key + i)}
-                      aria-label={
-                        key === "food"
-                          ? undefined
-                          : `${key === "portion" ? "Portion" : "Est. kcal"} for food ${i + 1}`
-                      }
-                      required={key !== "portion"}
-                      placeholder={key === "portion" ? "1 serving" : undefined}
-                      inputMode={key === "kcal" ? "decimal" : undefined}
-                      value={item[key]}
-                      onChange={(e) =>
-                        update({
-                          items: items.map((v, j) => (j === i ? { ...v, [key]: e.target.value } : v)),
-                        })
-                      }
-                    />
-                    {correction(key + i)}
-                  </label>
-                ))}
+            {items.map((_, i) => (
+              <div className="composer-grid ingredient" key={i}>
+                {itemFields(i)}
                 {items.length > 1 && (
                   <button
                     type="button"
-                    className="icon danger-ink"
+                    className="icon"
                     aria-label={`Remove food ${i + 1}`}
+                    title="Remove"
                     onClick={() => {
                       update({ items: items.filter((_, j) => j !== i) });
                       focus("food" + Math.min(i, items.length - 2));
                     }}
                   >
-                    <Icon name="delete" />
+                    <Icon name="close" />
                   </button>
                 )}
               </div>
             ))}
-            <div className="between">
+            <div className="composer-grid ingredient-foot">
               <button
                 type="button"
-                className="soft compact-btn"
+                className="quiet accent"
                 disabled={items.length >= 50}
                 onClick={() => {
                   update({ items: [...items, { ...blankFood }] });
@@ -444,88 +415,136 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish }: Form
                 <Icon name="add" />
                 Add item
               </button>
-              <div className="inline-actions">
-                <button type="button" className="outline" disabled={busy} onClick={requestClose}>
-                  Cancel
-                </button>
-                <button type="submit" className="primary" disabled={!online || busy || (!!base && !dirty)}>
-                  {busy ? "Saving…" : "Save"}
-                </button>
-              </div>
+              <p className="ingredient-total">
+                Total: <b>{kcal(liveTotal)}</b> kcal
+              </p>
             </div>
           </fieldset>
+        </>
+      ) : (
+        <div className="composer-grid composer-single">
+          {timeField}
+          {itemFields(0)}
         </div>
       )}
 
       {options.length > 1 && (
-        <div className="composer-extra">
-          <label>
-            This time occurs twice ({zone}). Choose one.
-            <select
-              {...fieldProps("offset")}
-              required
-              value={choice}
-              onChange={(e) => update({ choice: e.target.value })}
-            >
-              <option value="">Choose an offset</option>
-              {options.map((o, i) => (
-                <option key={o} value={o}>
-                  {i ? "Second" : "First"} · UTC{o.slice(-6)}
-                </option>
-              ))}
-            </select>
-            {correction("offset")}
-          </label>
-        </div>
+        <label>
+          <span>This time occurs twice ({zone}). Choose one.</span>
+          <select
+            {...fieldProps("offset")}
+            required
+            value={choice}
+            onChange={(e) => update({ choice: e.target.value })}
+          >
+            <option value="">Choose an offset</option>
+            {options.map((o, i) => (
+              <option key={o} value={o}>
+                {i ? "Second" : "First"} · UTC{o.slice(-6)}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
 
-      <div className="composer-meta">
-        <button
-          type="button"
-          className="meta-toggle"
-          aria-expanded={showMore}
-          onClick={() => setShowMore((v) => !v)}
-        >
-          <Icon name="notes" />
-          <span>{showMore ? "Hide notes & date" : "Notes & date"}</span>
-          {!showMore && day !== date && <span className="meta-badge">{pretty(day, { month: "short", day: "numeric" })}</span>}
-          {!showMore && notes.trim() && <span className="meta-badge">Note</span>}
-        </button>
-        {base && day !== original.day && (
-          <span className="small">
-            Moves to {pretty(day, { month: "short", day: "numeric" })}
-          </span>
+      <div className={showDetails ? "composer-foot is-open" : "composer-foot"}>
+        <div className="composer-meta">
+          <button
+            type="button"
+            className="quiet meta-toggle"
+            aria-expanded={showDetails}
+            onClick={() => setShowMore(!showDetails)}
+          >
+            More options
+            <Icon name="down" />
+          </button>
+          {base && day !== original.day ? (
+            <span className="small">Moves to {pretty(day, monthDay)}</span>
+          ) : (
+            !showDetails && day !== date && <span className="small">{pretty(day, monthDay)}</span>
+          )}
+          {!showDetails && notes.trim() && <span className="small">Has a note</span>}
+        </div>
+        {showDetails && (
+          <div className="composer-extra">
+            <label>
+              <span>
+                Date <span className="small">({zone})</span>
+              </span>
+              <input
+                {...fieldProps("day")}
+                type="date"
+                max="9999-12-31"
+                required
+                value={day}
+                onChange={(e) => update({ day: e.target.value, choice: "" })}
+              />
+              {correction("day")}
+            </label>
+            <label>
+              <span>Notes</span>
+              <textarea
+                {...fieldProps("notes")}
+                rows={1}
+                placeholder="Optional"
+                value={notes}
+                onChange={(e) => update({ notes: e.target.value })}
+              />
+              {correction("notes")}
+            </label>
+          </div>
         )}
-      </div>
-
-      {showMore && (
-        <div className="composer-extra composer-extra-grid">
-          <label>
-            Date <span className="small">({zone})</span>
-            <input
-              {...fieldProps("day")}
-              type="date"
-              max="9999-12-31"
-              required
-              value={day}
-              onChange={(e) => update({ day: e.target.value, choice: "" })}
-            />
-            {correction("day")}
-          </label>
-          <label>
-            Notes (optional)
-            <input
-              {...fieldProps("notes")}
-              type="text"
-              placeholder="Add an optional note"
-              value={notes}
-              onChange={(e) => update({ notes: e.target.value })}
-            />
-            {correction("notes")}
-          </label>
+        <div className="composer-actions">
+          {hint && (
+            <span className="small" id="entry-hint">
+              {hint}
+            </span>
+          )}
+          <button type="button" className="quiet" disabled={busy} onClick={requestClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={!online || busy || !meal || (!!base && !dirty)}
+            aria-describedby={hint ? "entry-hint" : undefined}
+          >
+            {busy ? "Saving…" : "Save entry"}
+          </button>
         </div>
-      )}
+      </div>
     </form>
+  );
+}
+
+// The browser's own time field follows the device's 12 or 24-hour setting.
+// Type the same 24-hour time the journal shows instead.
+function TimeInput({
+  value,
+  change,
+  ...field
+}: {
+  id: string;
+  value: string;
+  change: (time: string) => void;
+}) {
+  const [text, setText] = useState(value);
+  return (
+    <input
+      {...field}
+      inputMode="numeric"
+      autoComplete="off"
+      maxLength={5}
+      placeholder="19:41"
+      required
+      value={value && parseTime(text) !== value ? value : text}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => {
+        setText(e.target.value);
+        change(parseTime(e.target.value));
+      }}
+      onBlur={() => value && setText(value)}
+    />
   );
 }
 

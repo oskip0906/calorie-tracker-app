@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Icon } from "./Icon.js";
 import { focus, Heading, limitAdvice, Notice, validZone, ZoneField, type Client } from "./ui.js";
 
 export type Access =
@@ -57,24 +56,6 @@ export function providerName() {
   );
 }
 
-const highlights = [
-  {
-    icon: "journal" as const,
-    title: "Fast inline food log",
-    body: "Log foods with calories and portions directly in your daily list.",
-  },
-  {
-    icon: "target" as const,
-    title: "Daily target & 7-day trend",
-    body: "Track remaining calories for today and scan the last seven days in one view.",
-  },
-  {
-    icon: "agents" as const,
-    title: "Connect chat agents over MCP",
-    body: "Approve an AI assistant via OAuth to read history or log confirmed foods, and revoke anytime.",
-  },
-];
-
 export function Start({ access, online, refresh }: { access: Access; online: boolean; refresh: () => void }) {
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [busy, setBusy] = useState(false);
@@ -112,7 +93,9 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
     return (
       <section className="access access-loading">
         <div className="stack">
-          <Heading hidden>Checking access…</Heading>
+          <div className="sr">
+            <Heading>Checking access…</Heading>
+          </div>
           <div className="skeleton access-skel-title" aria-hidden="true" />
           <div className="skeleton access-skel-line" aria-hidden="true" />
           <div className="skeleton access-skel-btn" aria-hidden="true" />
@@ -138,7 +121,6 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
             <Notice kind="bad">Couldn’t check access. Check your connection and try again.</Notice>
             <div className="access-actions">
               <button className="primary" disabled={!online} onClick={refresh}>
-                <Icon name="refresh" />
                 Retry
               </button>
             </div>
@@ -166,16 +148,12 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
             {failed && <Notice kind="bad">Sign-in was canceled or unavailable.</Notice>}
             <div className="access-actions">
               <button className="primary access-cta" disabled={!online} onClick={signIn}>
-                <span>Continue with {providerName()}</span>
-                <Icon name="arrowRight" />
+                Continue with {providerName()}
               </button>
             </div>
-            <div className="access-footnote">
-              <Icon name="shield" />
-              <p className="small">
-                We only store an anonymous account ID—never your name, email, or photo. No ads or tracking.
-              </p>
-            </div>
+            <p className="small">
+              We only store an anonymous account ID, never your name, email, or photo. No ads or tracking.
+            </p>
           </>
         ) : (
           <>
@@ -220,44 +198,31 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
                 />
                 <div className="access-actions">
                   <button className="primary access-cta" disabled={locked} onClick={() => void start(false)}>
-                    <span>Continue</span>
-                    <Icon name="arrowRight" />
+                    Continue
                   </button>
                 </div>
               </>
             )}
             {error && <Notice kind="bad">{error}</Notice>}
-            <div className="access-secondary">
-              <button className="quiet" disabled={locked} onClick={() => void start(true)}>
-                Sign out
-              </button>
-            </div>
+            <button className="outline" disabled={locked} onClick={() => void start(true)}>
+              Sign out
+            </button>
           </>
         )}
         {typeof access === "string" && (
-          <div className="access-footer">
-            <a className="text-link" href="/privacy.html">
-              Privacy
-            </a>
-          </div>
+          <a className="text-link" href="/privacy.html">
+            Privacy
+          </a>
         )}
       </div>
 
       {showOverview && (
         <aside className="access-overview stack" aria-label="About Calorie Tracker">
-          <h2 className="overview-lead">Simple daily calorie logging, built to stay out of your way.</h2>
-          <ul className="feature-list">
-            {highlights.map((item) => (
-              <li key={item.title}>
-                <span className="feature-icon" aria-hidden="true">
-                  <Icon name={item.icon} />
-                </span>
-                <div className="stack tight">
-                  <strong>{item.title}</strong>
-                  <p className="small">{item.body}</p>
-                </div>
-              </li>
-            ))}
+          <h2>A private daily food log</h2>
+          <ul className="steps">
+            <li>Log foods, portions and calories in one list.</li>
+            <li>See what’s left of your daily goal and review the last seven days.</li>
+            <li>Approve a chat agent to read your journal and add foods you confirm.</li>
           </ul>
         </aside>
       )}

@@ -9,34 +9,18 @@ export function focus(id: string) {
   requestAnimationFrame(() => document.getElementById(id)?.focus());
 }
 
-export function Heading({
-  children,
-  right,
-  hidden = false,
-}: {
-  children: string;
-  right?: ReactNode;
-  hidden?: boolean;
-}) {
+export function Heading({ children, page }: { children: ReactNode; page?: string }) {
   const mounted = useRef(false);
+  const topic = page ?? children;
+  // Announce a new page or access state, but not every date chosen from the toolbar.
   useLayoutEffect(() => {
     if (mounted.current) document.getElementById("heading")?.focus({ preventScroll: true });
     else mounted.current = true;
-  }, [children]);
-  if (hidden) {
-    return (
-      <h1 tabIndex={-1} id="heading" className="sr">
-        {children}
-      </h1>
-    );
-  }
+  }, [topic]);
   return (
-    <div className="between title">
-      <h1 tabIndex={-1} id="heading">
-        {children}
-      </h1>
-      {right}
-    </div>
+    <h1 tabIndex={-1} id="heading">
+      {children}
+    </h1>
   );
 }
 
@@ -55,7 +39,6 @@ type DialogProps = {
   actions: ReactNode;
   cancel: () => void;
   busy?: boolean;
-  wide?: boolean;
 };
 
 type ConfirmProps = {
@@ -101,7 +84,7 @@ export function ConfirmButton({ children, className, disabled, onClick, form }: 
   );
 }
 
-export function Modal({ title, children, actions, cancel, busy = false, wide = false }: DialogProps) {
+export function Modal({ title, children, actions, cancel, busy = false }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -120,7 +103,6 @@ export function Modal({ title, children, actions, cancel, busy = false, wide = f
 
   return (
     <dialog
-      className={wide ? "wide" : ""}
       ref={ref}
       aria-labelledby="dialog-title"
       onCancel={(e) => {
@@ -209,18 +191,19 @@ export function kcal(value: number) {
   return Math.round(value).toLocaleString("en-US");
 }
 
-export function Estimate({ value }: { value: number }) {
+export function Estimate({ value, unit = true }: { value: number; unit?: boolean }) {
   return (
     <span className="estimate">
       <span className="sr">About {kcal(value)} kilocalories</span>
       <span aria-hidden="true">
-        ≈{kcal(value)} <small>kcal</small>
+        ≈{kcal(value)}
+        {unit && <small> kcal</small>}
       </span>
     </span>
   );
 }
 
-export function Items({ meal, precise = false }: { meal: Meal; precise?: boolean }) {
+export function Items({ meal }: { meal: Meal }) {
   return (
     <>
       <div className="foods">
@@ -230,7 +213,7 @@ export function Items({ meal, precise = false }: { meal: Meal; precise?: boolean
             <span className="muted">{item.portion}</span>
             <span>
               <span className="sr">Estimated </span>
-              {precise ? item.kcal : kcal(item.kcal)} kcal
+              {item.kcal} kcal
             </span>
           </div>
         ))}
@@ -245,7 +228,7 @@ export function Review({ meal, zone }: { meal: Meal; zone: string }) {
     <div className="stack tight">
       <h3>{meal.label}</h3>
       <p className="small">{stamp(meal.occurred_at, zone, true)}</p>
-      <Items meal={meal} precise />
+      <Items meal={meal} />
       <div className="between review-total">
         <b>Total</b>
         <Estimate value={total(meal)} />

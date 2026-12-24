@@ -75,7 +75,7 @@ export function Consent({
       <div className="stack tight">
         <div className="between">
           <h3>{pending.client_name}</h3>
-          <span className="pill-muted">Unverified name</span>
+          <span className="small">Unverified name</span>
         </div>
         <p className="small">
           Only allow access if you started this connection and recognize the return address.
@@ -83,12 +83,23 @@ export function Consent({
         <p className="destination" dir="ltr">
           {pending.redirect_uri}
         </p>
-        <p className="small">Expires {stamp(pending.expires_at, zone, true)}</p>
         {expired && <p role="alert" className="correction">Request expired. Start again from your agent.</p>}
       </div>
       {!online && <Notice kind="warn">Reconnect to respond to this request.</Notice>}
-      <hr className="rule" />
-      {ongoing && <p className="small">Access renews automatically and lasts until you revoke it.</p>}
+      <dl className="terms">
+        <div>
+          <dt>Request expires</dt>
+          <dd>{stamp(pending.expires_at, zone, true)}</dd>
+        </div>
+        <div>
+          <dt>Access lasts</dt>
+          <dd>
+            {ongoing
+              ? "Until you revoke it. Access renews automatically."
+              : "24 hours after you approve."}
+          </dd>
+        </div>
+      </dl>
       <div className="stack tight">
         <h3>This agent can</h3>
         <ul className="steps">
@@ -108,6 +119,7 @@ function ConnectionGuide() {
   const linkField = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState("");
   const [copied, setCopied] = useState(false);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 
   async function copyLink() {
     const field = linkField.current;
@@ -150,12 +162,14 @@ function ConnectionGuide() {
             onFocus={(e) => e.currentTarget.select()}
           />
           <button id="copy-link" className="primary" onClick={copyLink}>
-            <Icon name={copied ? "check" : "copy"} />
-            <span>{copied ? "Copied" : "Copy link"}</span>
+            {copied ? "Copied" : "Copy link"}
           </button>
         </div>
+        {local && (
+          <p className="small">This is a local address. Only agents running on this computer can reach it.</p>
+        )}
         <p className="small copy-status" role="status">
-          {feedback || "\u00a0"}
+          {feedback}
         </p>
       </div>
       <div className="guide-permissions stack tight">
@@ -373,9 +387,7 @@ export function Agents({
       )}
       <div className="account agents-layout">
         <section className="grants stack" aria-busy={listing}>
-          <div className="between">
-            <h2>Connected agents</h2>
-          </div>
+          <h2>Connected agents</h2>
           <div role="status" className={message ? undefined : "sr"}>
             {message && <Notice kind="ok">{message}</Notice>}
           </div>
@@ -399,7 +411,6 @@ export function Agents({
                       <div className="record-title">
                         <h3>{g.client_name}</h3>
                         <span className={state === "Expired" ? "flag expired" : "flag"}>
-                          <span className="status-dot" aria-hidden="true" />
                           {stale && "Last known · "}
                           {state}
                         </span>
@@ -414,7 +425,7 @@ export function Agents({
                     {state === "Connected" && (
                       <div className="record-action">
                         <button
-                          className="outline danger-ink compact-btn"
+                          className="outline danger-ink"
                           disabled={locked || stale || listing}
                           onClick={() => setConfirm(g)}
                           aria-label={`Revoke access for ${g.client_name}, approved ${stamp(g.approved_at, zone)}`}
@@ -584,14 +595,13 @@ export function Settings({
             <div className="options" role="group" aria-label="Theme">
               {(
                 [
-                  ["system", "monitor", "System"],
-                  ["light", "noon", "Light"],
-                  ["dark", "night", "Dark"],
+                  ["system", "System"],
+                  ["light", "Light"],
+                  ["dark", "Dark"],
                 ] as const
-              ).map(([v, icon, text]) => (
+              ).map(([v, text]) => (
                 <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>
-                  <Icon name={icon} />
-                  <span>{text}</span>
+                  {text}
                 </button>
               ))}
             </div>
@@ -631,7 +641,7 @@ export function Settings({
                 Cancel
               </button>
               <ConfirmButton
-                className={confirm === "zone" ? "primary" : "danger"}
+                className="primary"
                 disabled={!!busy || !online}
                 onClick={apply}
               >

@@ -2,15 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import type { Entry, Period } from "../shared/meal.js";
 import type { Goal } from "../shared/goal.js";
-import { DailyGoal, GoalEditor } from "./DailyGoal.js";
+import { DaySummary, GoalEditor } from "./DailyGoal.js";
 import type { Theme } from "./appearance.js";
 import { authorizationTicket } from "./Access.js";
 import { Agents, Settings } from "./Connections.js";
-import { FoodDelete, FoodForm } from "./FoodForm.js";
+import { FoodDelete, FoodForm, type DraftGuard } from "./FoodForm.js";
 import { Icon } from "./Icon.js";
-import { DateControls, DailyEstimates, MealList, Summary } from "./Meals.js";
-import { focus, Heading, Notice, pretty, stamp, type Client } from "./ui.js";
-import { nextDayCheck, readPage, today } from "./history.js";
+import { AddButton, DailyEstimates, DateToolbar, MealList, WeekSummary } from "./Meals.js";
+import { focus, Notice, pretty, stamp, type Client } from "./ui.js";
+import { mealCount, nextDayCheck, readPage, today } from "./history.js";
 import { pollInterval } from "./journalReads.js";
 
 const views = { journal: "Journal", history: "History", agents: "Agents", settings: "Settings" };
@@ -19,7 +19,7 @@ type Route = { view: View; day: string; ticket: string };
 type Position = { expanded: string[]; pages: number; scroll: number; target: string };
 type Outcome = { text: string; moved?: string; warning?: boolean };
 type InlineAction =
-  | { mode: "add"; zone: string }
+  | { mode: "add"; zone: string; from: string }
   | { mode: "edit"; entry: Entry; zone: string }
   | { mode: "delete"; entry: Entry; zone: string }
   | null;
@@ -72,6 +72,9 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   const positions = useRef(new Map<number, Position>());
   const pages = useRef(0);
   const version = useRef({ id: "", zone: "" });
+  const guard = useRef<DraftGuard | undefined>(undefined);
+  const position = useRef<number>(history.state?.position ?? 0);
+  const returning = useRef(false);
 
   const load = useCallback(
     async ({ previous, count = 1, after, mode = "refresh" }: LoadOptions = {}) => {
@@ -174,6 +177,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       history.replaceState({ day, position: index }, "");
       history.pushState({ day: next.day, position: index + 1 }, "", "#" + next.view);
     }
+    position.current = back ? index : index + 1;
     request.current++;
     goalRequest.current++;
     pages.current = 0;
@@ -199,10 +203,38 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       focus("heading");
       return;
     }
-    navigate({ view: next, day: date, ticket: "" });
+    leave(() => navigate({ view: next, day: date, ticket: "" }));
+  }
+  // Ask before a link, a date or the browser's Back button drops a draft.
+  function leave(proceed: () => void) {
+    const held = guard.current?.(() => {
+      guard.current = undefined;
+      setInlineAction(null);
+      proceed();
+    });
+    if (!held) proceed();
+    return held;
   }
   useEffect(() => {
     const pop = () => {
+      if (returning.current) {
+        returning.current = false;
+        return;
+      }
+      const steps = (history.state?.position ?? 0) - position.current;
+      if (steps && guard.current) {
+        // The address already changed. Restore it until the draft is settled.
+        const held = guard.current(() => {
+          guard.current = undefined;
+          setInlineAction(null);
+          history.go(steps);
+        });
+        if (held) {
+          returning.current = true;
+          history.go(-steps);
+          return;
+        }
+      }
       navigate(initial(zone), true);
     };
     window.addEventListener("popstate", pop);
@@ -295,9 +327,9 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
     };
   }, [online, reading, inlineAction, editingGoal, busy, failure, load, db]);
 
-  function startAdd() {
+  function startAdd(from: string) {
     request.current++;
-    setInlineAction({ mode: "add", zone });
+    setInlineAction({ mode: "add", zone, from });
   }
   function startEdit(entry: Entry) {
     request.current++;
@@ -308,7 +340,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
     setInlineAction({ mode: "delete", entry, zone });
   }
   function cancelInline() {
-    const target = inlineAction?.mode === "add" ? "add" : inlineAction ? "meal-" + inlineAction.entry.id : "add";
+    const target = !inlineAction ? "add" : inlineAction.mode === "add" ? inlineAction.from : "meal-" + inlineAction.entry.id;
     setInlineAction(null);
     focus(target);
   }
@@ -382,21 +414,20 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         />
       ) : (
         <>
-          <Heading hidden>{week ? "History" : "Food journal"}</Heading>
-          <div className="toolbar">
-            <DateControls
-              key={view}
-              day={day}
-              current={todayDate}
-              week={week}
-              select={(date) => {
-                if (date === day) refresh();
-                else go(view, date);
-              }}
-              refresh={refresh}
-              disabled={busy || !online}
-            />
-          </div>
+          <DateToolbar
+            key={view}
+            day={day}
+            current={todayDate}
+            week={week}
+            select={(date) => {
+              if (date === day) refresh();
+              else go(view, date);
+            }}
+            refresh={refresh}
+            disabled={busy || !online}
+          >
+            {!week && <AddButton id="add-top" disabled={disabled || !data || !!inlineAction} onAdd={startAdd} />}
+          </DateToolbar>
           <div role="status" className={outcome ? "feedback" : "sr"}>
             {outcome && (
               <Notice kind={outcome.warning ? "warn" : "ok"}>
@@ -442,31 +473,32 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
           )}
           <div aria-busy={busy}>
             {busy && !data && (
-              <div className="stack" aria-hidden="true">
-                <div className="skeleton strip-skeleton" />
-                <div className="skeleton" />
-                <div className="skeleton" />
-                <div className="skeleton" />
+              <div aria-hidden="true">
+                <div className="skeleton summary-skeleton" />
+                {[1, 2, 3, 4].map((row) => (
+                  <div className="skeleton row-skeleton" key={row} />
+                ))}
               </div>
             )}
             {data && (
               <>
-                <Summary data={data} day={day} week={week} goalKcal={goal?.kcal}>
-                  {!week && (
-                    <DailyGoal
-                      goal={goal}
-                      total={data.total_kcal}
-                      disabled={disabled}
-                      edit={(snapshot) => {
-                        // Discard a quiet refresh that started before this edit.
-                        request.current++;
-                        goalRequest.current++;
-                        setEditingGoal(snapshot);
-                      }}
-                      retry={refresh}
-                    />
-                  )}
-                </Summary>
+                {week ? (
+                  <WeekSummary data={data} />
+                ) : (
+                  <DaySummary
+                    total={data.total_kcal}
+                    count={mealCount(data)}
+                    goal={goal}
+                    disabled={disabled}
+                    edit={(snapshot) => {
+                      // Discard a quiet refresh that started before this edit.
+                      request.current++;
+                      goalRequest.current++;
+                      setEditingGoal(snapshot);
+                    }}
+                    retry={refresh}
+                  />
+                )}
                 {week ? (
                   <DailyEstimates data={data} current={todayDate} open={open} />
                 ) : (
@@ -488,10 +520,11 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                         db={db}
                         zone={inlineAction?.zone ?? zone}
                         date={day}
-                        online={!disabled}
+                        online={online}
                         entry={null}
                         cancel={cancelInline}
                         finish={finishInline}
+                        guard={guard}
                       />
                     )}
                     renderEdit={(entry) => (
@@ -499,17 +532,18 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
                         db={db}
                         zone={inlineAction?.zone ?? zone}
                         date={day}
-                        online={!disabled}
+                        online={online}
                         entry={entry}
                         cancel={cancelInline}
                         finish={finishInline}
+                        guard={guard}
                       />
                     )}
                     renderDelete={(entry) => (
                       <FoodDelete
                         db={db}
                         zone={inlineAction?.zone ?? zone}
-                        online={!disabled}
+                        online={online}
                         entry={entry}
                         cancel={cancelInline}
                         finish={finishInline}

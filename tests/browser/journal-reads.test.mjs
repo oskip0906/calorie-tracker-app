@@ -81,9 +81,9 @@ const holdGoal = `
 `;
 
 for (const [state, kcal, expected] of [
-  ["set", 2200, "2,100 kcal left"],
-  ["unset", null, "Set goal"],
-  ["warning", 200, "50% of daily goal reached"],
+  ["set", 2200, "2,100 kcal remaining"],
+  ["unset", null, "Set daily goal"],
+  ["half used", 200, "100 kcal remaining"],
 ]) {
   test(`mobile meal controls stay usable and stationary while the goal loads (${state})`, async (t) => {
     const { run, until } = await openJournal(t, holdGoal, async (page, db) => {
@@ -99,10 +99,10 @@ for (const [state, kcal, expected] of [
       });
     });
     const positions = () =>
-      run(`["#add:enabled", ".food-row", ".menu-trigger:enabled"]
+      run(`["#add:enabled", ".food-time time", ".menu-trigger:enabled"]
         .map(selector => document.querySelector(selector).getBoundingClientRect().top)`);
     await until("window.release && document.querySelector('#add:enabled')");
-    assert.equal(await run("document.body.innerText.includes('Daily goal unavailable')"), false);
+    assert.equal(await run("document.body.innerText.includes('Goal unavailable')"), false);
     const before = await positions();
     assert.ok(before[0] > 0 && before[0] < 812);
     await run("window.release()");
@@ -141,7 +141,7 @@ test("manual refresh supersedes a slow foreground check, including on the next v
     },
   });
   const fresh =
-    "document.body.innerText.includes('Late lunch') && document.body.innerText.includes('200 kcal left')";
+    "document.body.innerText.includes('Late lunch') && document.body.innerText.includes('200 kcal remaining')";
   await run(`document.querySelector('[aria-label="Refresh journal"]').click()`);
   await until(fresh);
   await run("held.forEach(resolve => resolve())");

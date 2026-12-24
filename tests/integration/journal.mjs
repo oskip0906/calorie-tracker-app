@@ -59,9 +59,9 @@ export async function openJournal(t, origin) {
     await until(`document.getElementById('day-${day}')`);
     assert.equal(await run("document.querySelector('.meal-list, #add, .food-row')"), null);
     await click("#day-" + day);
-    await until("document.querySelectorAll('.food-row').length === 20");
-    await click(".load-more-row button.outline:enabled");
-    await until("document.querySelectorAll('.food-row').length === 22");
+    await until("document.querySelectorAll('.menu-trigger').length === 20");
+    await click(".load-more:enabled");
+    await until("document.querySelectorAll('.menu-trigger').length === 22");
     assert.equal(await run("new Set([...document.querySelectorAll('[id^=\"meal-\"]')].map(s => s.id)).size"), 22);
   };
 }

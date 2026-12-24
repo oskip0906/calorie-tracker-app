@@ -1,70 +1,90 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { local, type Period, type Entry } from "../shared/meal.js";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { local, type Entry, type Period } from "../shared/meal.js";
 import { mealCount, shift } from "./history.js";
 import { Icon } from "./Icon.js";
-import { Estimate, kcal, pretty } from "./ui.js";
+import { weekSummary } from "./progress.js";
+import { Estimate, Heading, kcal, pretty } from "./ui.js";
 
-const short = (day: string) => pretty(day, { month: "short", day: "numeric" });
-const dateOnly = { weekday: "short", month: "short", day: "numeric" } as const;
+const monthDay = { month: "short", day: "numeric" } as const;
+const dateOnly = { weekday: "short", ...monthDay } as const;
+const entries = (n: number) => (n === 1 ? "entry" : "entries");
 
-function formatDayLabel(day: string, current?: string) {
-  const yearDiff = current && day.slice(0, 4) !== current.slice(0, 4);
-  const formatted = pretty(
-    day,
-    yearDiff
-      ? { weekday: "short", month: "short", day: "numeric", year: "numeric" }
-      : { weekday: "short", month: "short", day: "numeric" },
-  );
-  if (current && day === current) return `Today · ${formatted}`;
-  if (current && day === shift(current, -1)) return `Yesterday · ${formatted}`;
-  return formatted;
-}
-
-function formatWeekLabel(day: string, current?: string) {
+function weekLabel(day: string) {
   const start = shift(day, -6);
-  const showYear = !current || day.slice(0, 4) !== current.slice(0, 4) || start.slice(0, 4) !== day.slice(0, 4);
-  const first = start.slice(0, 4) === day.slice(0, 4) ? short(start) : pretty(start, { month: "short", day: "numeric", year: "numeric" });
-  const end = showYear ? pretty(day, { month: "short", day: "numeric", year: "numeric" }) : short(day);
-  return `${first} – ${end}`;
+  const crosses = start.slice(0, 4) !== day.slice(0, 4);
+  const options = crosses ? ({ ...monthDay, year: "numeric" } as const) : monthDay;
+  return `${pretty(start, options)} – ${pretty(day, options)}`;
 }
 
-export function DateControls({
-  day,
-  current,
-  week,
-  select,
-  refresh,
-  disabled,
-}: {
+type ToolbarProps = {
   day: string;
-  current?: string;
+  current: string;
   week: boolean;
   select: (day: string) => void;
   refresh: () => void;
   disabled: boolean;
-}) {
+  children?: ReactNode;
+};
+
+export function DateToolbar({ day, current, week, select, refresh, disabled, children }: ToolbarProps) {
   const step = week ? 7 : 1;
   const unit = week ? "week" : "day";
-  const label = week ? formatWeekLabel(day, current) : formatDayLabel(day, current);
+  const isToday = day === current;
+  const year = day.slice(0, 4);
+  const full = pretty(day, { weekday: "long", month: "long", day: "numeric" });
+  const near = week ? null : day === shift(current, -1) ? "Yesterday" : day === shift(current, 1) ? "Tomorrow" : null;
+  const refreshLabel = week ? "Refresh history" : "Refresh journal";
+  const short = pretty(day, dateOnly);
 
   return (
-    <div className="tools">
-      <div className="dates">
+    <div className="toolbar">
+      <div className="toolbar-date">
+        <Heading page={unit}>
+          <span className="sr">{week ? "History, " : "Food journal, "}</span>
+          {week ? (
+            weekLabel(day)
+          ) : isToday ? (
+            "Today"
+          ) : (
+            <>
+              <span className="wide">{full}</span>
+              <span className="narrow">{short}</span>
+            </>
+          )}
+        </Heading>
+        <p className="toolbar-sub">
+          {isToday ? (
+            week ? (
+              "Last 7 days"
+            ) : (
+              <>
+                <span className="wide">{full}</span>
+                <span className="narrow">{short}</span>
+              </>
+            )
+          ) : (
+            <>
+              <span className="toolbar-context">{near ?? year}</span>
+              <button className="text-link" onClick={() => select(current)}>
+                Go to today
+              </button>
+            </>
+          )}
+        </p>
+      </div>
+      <div className="toolbar-actions">
         <button
           className="icon"
           aria-label={"Previous " + unit}
+          title={"Previous " + unit}
           disabled={day < shift("0001-01-07", step)}
           onClick={() => select(shift(day, -step))}
         >
           <Icon name="prev" />
         </button>
-        <div className="date-picker-wrap">
-          <span className="date-display" aria-hidden="true">
-            <Icon name="calendar" />
-            <span>{label}</span>
-          </span>
+        <span className="date-picker icon" title="Choose date">
+          <Icon name="calendar" />
           <input
-            className="pick-input"
             type="date"
             aria-label={`Choose ${week ? "end " : ""}date, ${pretty(day)}`}
             min="0001-01-07"
@@ -85,102 +105,62 @@ export function DateControls({
               if (event.key === "Enter") select(day);
             }}
           />
-        </div>
+        </span>
         <button
           className="icon"
           aria-label={"Next " + unit}
+          title={"Next " + unit}
           disabled={day > shift("9999-12-31", -step)}
           onClick={() => select(shift(day, step))}
         >
           <Icon name="next" />
         </button>
-      </div>
-      {current && day !== current && (
-        <button className="soft compact-btn" onClick={() => select(current)}>
-          Today
+        <button
+          className="icon refresh"
+          disabled={disabled}
+          onClick={refresh}
+          aria-label={refreshLabel}
+          title={refreshLabel}
+        >
+          <Icon name="refresh" />
         </button>
-      )}
-      <button
-        className="icon refresh-btn"
-        disabled={disabled}
-        onClick={refresh}
-        aria-label={week ? "Refresh history" : "Refresh journal"}
-        title={week ? "Refresh history" : "Refresh journal"}
-      >
-        <Icon name="refresh" />
-      </button>
+        {children}
+      </div>
     </div>
   );
 }
 
-export function Summary({
-  data,
-  day,
-  week,
-  goalKcal,
-  children,
-}: {
-  children?: ReactNode;
-  data: Period;
-  day: string;
-  week: boolean;
-  goalKcal?: number | null | undefined;
-}) {
-  const exactTotal =
-    data.total_kcal !== null &&
-    goalKcal &&
-    data.total_kcal < goalKcal &&
-    Math.round(data.total_kcal) >= goalKcal
-      ? data.total_kcal.toLocaleString("en-US", { maximumFractionDigits: 3 })
-      : null;
-  const total = data.total_kcal === null ? null : (exactTotal ?? kcal(data.total_kcal));
+export function WeekSummary({ data }: { data: Period }) {
+  const { average, logged } = weekSummary(data);
   const count = mealCount(data);
-  const start = shift(day, -6);
-  const first = start.slice(0, 4) === day.slice(0, 4) ? short(start) : pretty(start);
-  const activeDays = data.days.filter((d) => d.total_kcal !== null).length;
-  const dailyAvg = week && data.total_kcal !== null && activeDays > 0 ? kcal(data.total_kcal / activeDays) : null;
-
   return (
-    <section
-      className={children ? "strip" : week ? "strip strip-week" : "strip single"}
-      aria-label={week ? "7-day total" : "Daily total"}
-    >
-      <div className="summary">
-        {total === null ? (
-          <strong className="sum-empty">0 kcal</strong>
-        ) : (
-          <div className="metric">
-            <strong className={total.length > 5 ? "sum compact" : "sum"}>{total}</strong>
-            <span className="unit">kcal</span>
-          </div>
-        )}
-        <p className="detail">
-          {week ? (
-            <>
-              {first} – {pretty(day, { month: "short", day: "numeric", year: "numeric" })}
-              {count > 0 && ` · ${count} ${count === 1 ? "item" : "items"}`}
-            </>
-          ) : count > 0 ? (
-            `${count} ${count === 1 ? "item" : "items"}`
-          ) : (
-            "No foods logged"
-          )}
-        </p>
+    <dl className="summary week-summary" aria-label="7-day summary">
+      <div>
+        <dt>Average per logged day</dt>
+        <dd>
+          <strong className="sum">{average === null ? "–" : kcal(average)}</strong>
+          <span className="unit"> kcal</span>
+        </dd>
       </div>
-      {week && (
-        <div className="week-stats">
-          <div className="week-stat">
-            <span className="stat-label">Daily avg</span>
-            <strong>{dailyAvg ? `${dailyAvg} kcal` : "—"}</strong>
-          </div>
-          <div className="week-stat">
-            <span className="stat-label">Days logged</span>
-            <strong>{activeDays} / 7</strong>
-          </div>
-        </div>
-      )}
-      {children}
-    </section>
+      <div>
+        <dt>Period total</dt>
+        <dd>
+          <strong>{data.total_kcal === null ? "–" : kcal(data.total_kcal)}</strong> kcal
+          <span className="detail">
+            {" "}
+            · {count} {entries(count)}
+          </span>
+        </dd>
+      </div>
+      <div>
+        <dt>Days logged</dt>
+        <dd>
+          <strong>
+            {logged}/{data.days.length}
+          </strong>
+        </dd>
+      </div>
+    </dl>
   );
 }
 
@@ -194,35 +174,26 @@ export function DailyEstimates({
   open: (day: string) => void;
 }) {
   const peak = Math.max(...data.days.map((d) => d.total_kcal ?? 0));
+  const amount = (total: number) => (total > 0 && total < 0.5 ? "<1" : kcal(total));
   return (
-    <div className="table-wrap">
+    <>
       <table className="history-table">
         <caption className="sr">Daily estimates</caption>
         <thead>
           <tr>
             <th scope="col">Date</th>
-            <th scope="col">Items</th>
+            <th scope="col" className="col-count">
+              Entries
+            </th>
             <th className="track" aria-hidden="true" />
             <th scope="col">kcal</th>
           </tr>
         </thead>
         <tbody>
           {data.days.map(({ day, count, total_kcal }) => {
-            const isToday = current === day;
             const pct = total_kcal !== null && total_kcal > 0 ? (total_kcal / peak) * 100 : 0;
             return (
-              <tr
-                key={day}
-                className={
-                  total_kcal === null
-                    ? isToday
-                      ? "no-entries is-today"
-                      : "no-entries"
-                    : isToday
-                      ? "is-today"
-                      : undefined
-                }
-              >
+              <tr key={day} className={total_kcal === null ? "unlogged" : undefined}>
                 <th scope="row">
                   <button
                     id={"day-" + day}
@@ -231,11 +202,18 @@ export function DailyEstimates({
                     aria-label={"Open " + pretty(day)}
                   >
                     <span>{pretty(day, dateOnly)}</span>
-                    {isToday && <span className="today-dot">Today</span>}
+                    {current === day && <span className="today-mark">Today</span>}
                     <Icon name="next" />
                   </button>
                 </th>
-                <td className="col-count">{count || "—"}</td>
+                <td className="col-count">
+                  {count > 0 && (
+                    <>
+                      {count}
+                      <span className="narrow"> {entries(count)}</span>
+                    </>
+                  )}
+                </td>
                 <td className="track" aria-hidden="true">
                   {pct > 0 && (
                     <svg aria-hidden="true">
@@ -243,35 +221,20 @@ export function DailyEstimates({
                     </svg>
                   )}
                 </td>
-                <td className="col-kcal">
-                  {total_kcal === null ? (
-                    <>
-                      —<span className="sr"> No entries</span>
-                    </>
-                  ) : total_kcal > 0 && total_kcal < 0.5 ? (
-                    "<1"
-                  ) : (
-                    kcal(total_kcal)
-                  )}
-                </td>
+                <td className="col-kcal">{total_kcal === null ? "Not logged" : amount(total_kcal)}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
-    </div>
+      {peak > 0 && (
+        <p className="scale-note small">Bars share one scale, from 0 to {amount(peak)} kcal.</p>
+      )}
+    </>
   );
 }
 
-function RowMenu({
-  label,
-  disabled,
-  open,
-  onToggle,
-  onClose,
-  onEdit,
-  onDelete,
-}: {
+type RowMenuProps = {
   label: string;
   disabled: boolean;
   open: boolean;
@@ -279,35 +242,51 @@ function RowMenu({
   onClose: () => void;
   onEdit: () => void;
   onDelete: () => void;
-}) {
-  const wrapRef = useRef<HTMLDivElement>(null);
+};
+
+function RowMenu({ label, disabled, open, onToggle, onClose, onEdit, onDelete }: RowMenuProps) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [up, setUp] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    const rect = wrapRef.current?.getBoundingClientRect();
-    setUp(!!rect && window.innerHeight - rect.bottom < 120);
-    function onPointerDown(event: MouseEvent) {
-      if (!wrapRef.current?.contains(event.target as Node)) onClose();
+    const rect = wrap.current!.getBoundingClientRect();
+    // Leave room for the menu itself and the mobile navigation bar.
+    setUp(window.innerHeight - rect.bottom < 170);
+    wrap.current!.querySelector<HTMLElement>("[role=menuitem]")?.focus({ preventScroll: true });
+    function outside(event: PointerEvent) {
+      if (!wrap.current?.contains(event.target as Node)) onClose();
     }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-      }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+
+  function keys(event: KeyboardEvent) {
+    if (!open) return;
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
+      // Tab continues from the trigger, as if the menu had never opened.
+      trigger.current?.focus();
+      return onClose();
     }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onClose]);
+    const items = [...wrap.current!.querySelectorAll<HTMLElement>("[role=menuitem]")];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    items.at(next % items.length)?.focus();
+  }
+  const choose = (action: () => void) => () => {
+    onClose();
+    action();
+  };
 
   return (
-    <div className="row-menu" ref={wrapRef}>
+    <div className="row-menu" role="cell" ref={wrap} onKeyDown={keys}>
       <button
         type="button"
+        ref={trigger}
         className="icon menu-trigger"
         disabled={disabled}
         aria-label={`Actions for ${label}`}
@@ -318,36 +297,31 @@ function RowMenu({
         <Icon name="more" />
       </button>
       {open && (
-        <div className={up ? "menu-popover menu-up" : "menu-popover"} role="menu">
-          <button
-            type="button"
-            role="menuitem"
-            aria-label={"Edit " + label}
-            onClick={() => {
-              onClose();
-              onEdit();
-            }}
-          >
-            <Icon name="edit" />
-            <span>Edit</span>
+        <div className={up ? "menu menu-up" : "menu"} role="menu" aria-label={`Actions for ${label}`}>
+          <button type="button" role="menuitem" tabIndex={-1} aria-label={"Edit " + label} onClick={choose(onEdit)}>
+            Edit
           </button>
           <button
             type="button"
             role="menuitem"
+            tabIndex={-1}
             className="danger-ink"
             aria-label={"Delete " + label}
-            onClick={() => {
-              onClose();
-              onDelete();
-            }}
+            onClick={choose(onDelete)}
           >
-            <Icon name="delete" />
-            <span>Delete</span>
+            Delete
           </button>
         </div>
       )}
     </div>
   );
+}
+
+// A one-food entry can carry a name of its own, such as "Lunch". Leave out
+// names that only repeat part of the food.
+function context(label: string, food: string) {
+  const [a, b] = [label.trim().toLowerCase(), food.trim().toLowerCase()];
+  return a.includes(b) || b.includes(a) ? null : label;
 }
 
 type MealListProps = {
@@ -358,7 +332,7 @@ type MealListProps = {
   editingId: string | null;
   deletingId: string | null;
   adding: boolean;
-  onStartAdd: () => void;
+  onStartAdd: (from: string) => void;
   onEdit: (entry: Entry) => void;
   onDelete: (entry: Entry) => void;
   renderEdit: (entry: Entry) => ReactNode;
@@ -366,6 +340,15 @@ type MealListProps = {
   renderAdd: () => ReactNode;
   more: () => void;
 };
+
+export function AddButton({ id, disabled, onAdd }: { id: string; disabled: boolean; onAdd: (id: string) => void }) {
+  return (
+    <button id={id} type="button" className="primary" disabled={disabled} onClick={() => onAdd(id)}>
+      <Icon name="add" />
+      Add food
+    </button>
+  );
+}
 
 export function MealList({
   data,
@@ -384,157 +367,142 @@ export function MealList({
   more,
 }: MealListProps) {
   const [menuId, setMenuId] = useState<string | null>(null);
-  const busyMode = adding || !!editingId || !!deletingId;
+  const editing = adding || !!editingId || !!deletingId;
+  const locked = disabled || editing;
 
   return (
     <section className="meal-list" aria-label="Food log">
-      <h2 id="meals" tabIndex={-1} className="sr">
-        Foods
-      </h2>
+      <div className="list-head">
+        <h2 id="meals">Food log</h2>
+        {data.meals.length > 0 && <AddButton id="add-list" disabled={locked} onAdd={onStartAdd} />}
+      </div>
 
-      {data.meals.length > 0 && (
-        <div className="food-ledger-head" aria-hidden="true">
-          <span>Time</span>
-          <span>Food</span>
-          <span>Portion</span>
-          <span className="align-right">kcal</span>
-          <span />
-        </div>
-      )}
-
-      {!data.meals.length && !adding && (
-        <div className="empty-state">
-          <p className="muted">Nothing logged for this day yet.</p>
-        </div>
-      )}
-
-      <div className="food-rows">
-        {data.meals.map((meal) => {
-          if (editingId === meal.id) {
-            return (
-              <div className="food-slot" key={meal.id} id={"meal-" + meal.id}>
-                {renderEdit(meal)}
-              </div>
-            );
-          }
-          if (deletingId === meal.id) {
-            return (
-              <div className="food-slot" key={meal.id} id={"meal-" + meal.id}>
-                {renderDelete(meal)}
-              </div>
-            );
-          }
-
-          const { time } = local(meal.occurred_at, data.timezone);
-          const single = meal.items.length === 1 ? meal.items[0]! : null;
-          const open = expanded.includes(meal.id);
-
-          if (single) {
-            const showContext =
-              meal.label.trim().toLowerCase() !== single.food.trim().toLowerCase();
-            return (
-              <div className="food-row" key={meal.id} id={"meal-" + meal.id} tabIndex={-1}>
-                <time className="time" dateTime={meal.occurred_at}>
-                  {time}
-                </time>
-                <div className="food-main">
-                  <div className="food-name-line">
-                    <span className="food-name">{single.food}</span>
-                    {showContext && <span className="food-context">{meal.label}</span>}
+      {!data.meals.length ? (
+        !adding && <p className="empty-state">No entries for this day.</p>
+      ) : (
+        <div role="table" aria-label="Food log">
+          <div role="row" className="food-row food-head">
+            <span role="columnheader">Time</span>
+            <span role="columnheader">Food</span>
+            <span role="columnheader">Portion</span>
+            <span role="columnheader" className="food-kcal">
+              kcal
+            </span>
+            <span role="columnheader">
+              <span className="sr">Actions</span>
+            </span>
+          </div>
+          {data.meals.map((meal) => {
+            const editor =
+              editingId === meal.id ? renderEdit(meal) : deletingId === meal.id ? renderDelete(meal) : null;
+            if (editor)
+              return (
+                <div role="row" key={meal.id} id={"meal-" + meal.id}>
+                  <div role="cell" aria-colspan={5}>
+                    {editor}
                   </div>
-                  {meal.notes && <p className="food-note">{meal.notes}</p>}
                 </div>
-                <span className="food-portion">{single.portion}</span>
-                <span className="food-kcal">
-                  <Estimate value={meal.total_kcal} />
-                </span>
-                <RowMenu
-                  label={single.food}
-                  disabled={disabled || busyMode}
-                  open={menuId === meal.id}
-                  onToggle={() => setMenuId((curr) => (curr === meal.id ? null : meal.id))}
-                  onClose={() => setMenuId(null)}
-                  onEdit={() => onEdit(meal)}
-                  onDelete={() => onDelete(meal)}
-                />
-              </div>
-            );
-          }
+              );
 
-          return (
-            <div className={open ? "food-group is-open" : "food-group"} key={meal.id}>
-              <div className="food-row food-group-head">
-                <time className="time" dateTime={meal.occurred_at}>
-                  {time}
-                </time>
-                <button
-                  type="button"
-                  id={"meal-" + meal.id}
-                  className="food-group-toggle"
-                  aria-expanded={open}
-                  onClick={() => toggle(meal.id, !open)}
+            const single = meal.items.length === 1 ? meal.items[0]! : null;
+            const name = single?.food ?? meal.label;
+            const open = !single && expanded.includes(meal.id);
+            const about = single && context(meal.label, single.food);
+            const showNotes = !!meal.notes && !!single;
+            return (
+              <Fragment key={meal.id}>
+                <div
+                  role="row"
+                  className={open ? "food-row is-open" : "food-row"}
+                  {...(single && { id: "meal-" + meal.id, tabIndex: -1 })}
                 >
-                  <span className="food-name">{meal.label}</span>
-                  <Icon name="down" />
-                </button>
-                <span className="food-portion">{meal.items.length} items</span>
-                <span className="food-kcal">
-                  <Estimate value={meal.total_kcal} />
-                </span>
-                <RowMenu
-                  label={meal.label}
-                  disabled={disabled || busyMode}
-                  open={menuId === meal.id}
-                  onToggle={() => setMenuId((curr) => (curr === meal.id ? null : meal.id))}
-                  onClose={() => setMenuId(null)}
-                  onEdit={() => onEdit(meal)}
-                  onDelete={() => onDelete(meal)}
-                />
-              </div>
-              {open && (
-                <div className="food-sublist">
-                  {meal.items.map((item, i) => (
-                    <div className="food-subrow" key={i}>
-                      <span className="sub-food">{item.food}</span>
-                      <span className="sub-portion">{item.portion}</span>
-                      <span className="sub-kcal">
-                        <span className="sr">Estimated </span>
-                        {kcal(item.kcal)} <small>kcal</small>
+                  <span role="cell" className="food-time">
+                    <time dateTime={meal.occurred_at}>{local(meal.occurred_at, data.timezone).time}</time>
+                  </span>
+                  <div role="cell" className="food-main">
+                    {single ? (
+                      <span className="food-name">{name}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        id={"meal-" + meal.id}
+                        className="food-name food-toggle"
+                        aria-expanded={open}
+                        onClick={() => toggle(meal.id, !open)}
+                      >
+                        <span>{name}</span>
+                        <Icon name="down" />
+                      </button>
+                    )}
+                    {(about || showNotes) && (
+                      <div className="food-extra">
+                        {about && <p className="food-context">{about}</p>}
+                        {showNotes && <p className="food-note">{meal.notes}</p>}
+                      </div>
+                    )}
+                  </div>
+                  <span role="cell" className="food-portion">
+                    {single ? single.portion : `${meal.items.length} items`}
+                  </span>
+                  <span role="cell" className="food-kcal">
+                    <Estimate value={meal.total_kcal} unit={false} />
+                  </span>
+                  <RowMenu
+                    label={name}
+                    disabled={locked}
+                    open={menuId === meal.id}
+                    onToggle={() => setMenuId((id) => (id === meal.id ? null : meal.id))}
+                    onClose={() => setMenuId(null)}
+                    onEdit={() => onEdit(meal)}
+                    onDelete={() => onDelete(meal)}
+                  />
+                </div>
+                {open &&
+                  meal.items.map((item, i) => (
+                    <div role="row" className="food-row food-ingredient" key={i}>
+                      <span role="cell" className="food-time" />
+                      <span role="cell" className="food-main">
+                        {item.food}
                       </span>
+                      <span role="cell" className="food-portion">
+                        {item.portion}
+                      </span>
+                      <span role="cell" className="food-kcal">
+                        <span className="sr">Estimated </span>
+                        {kcal(item.kcal)}
+                        <span className="sr"> kilocalories</span>
+                      </span>
+                      <span role="cell" className="row-menu" />
                     </div>
                   ))}
-                  {meal.notes && <p className="food-note sub-note">{meal.notes}</p>}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {data.has_more && (
-        <div className="load-more-row">
-          <button className="outline" disabled={disabled} onClick={more}>
-            Load more · {data.meals.length} of {mealCount(data)}
-          </button>
+                {open && meal.notes && (
+                  <div role="row" className="food-row food-ingredient">
+                    <span role="cell" className="food-time" />
+                    <p role="cell" aria-colspan={4} className="food-main food-note">
+                      {meal.notes}
+                    </p>
+                  </div>
+                )}
+              </Fragment>
+            );
+          })}
         </div>
       )}
 
-      <div className="add-food-area">
-        {adding ? (
-          renderAdd()
-        ) : (
-          <button
-            id="add"
-            type="button"
-            className="add-food-trigger"
-            disabled={disabled || !!editingId || !!deletingId}
-            onClick={onStartAdd}
-          >
-            <Icon name="add" />
-            <span>Add food</span>
-          </button>
-        )}
-      </div>
+      {data.has_more && (
+        <button className="outline load-more" disabled={disabled} onClick={more}>
+          Load more · {data.meals.length} of {mealCount(data)}
+        </button>
+      )}
+
+      {adding ? (
+        renderAdd()
+      ) : (
+        <button id="add" type="button" className="add-row" disabled={locked} onClick={() => onStartAdd("add")}>
+          <Icon name="add" />
+          Add food
+        </button>
+      )}
     </section>
   );
 }
