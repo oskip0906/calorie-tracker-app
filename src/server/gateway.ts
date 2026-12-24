@@ -21,7 +21,7 @@ function rejected(status: number): Reply {
 
 export function createGatewayClient(config: Settings) {
   let pending = 0;
-  return async (name: string, payload: unknown, credential: Credential): Promise<Reply> => {
+  return async (name: string, payload: unknown, credential: Credential, signal?: AbortSignal): Promise<Reply> => {
     const operations: Record<string, Operation> = "idToken" in credential ? gatewayBrowser : agent;
     if (!Object.hasOwn(operations, name)) return rejected(404);
     const operation = operations[name]!;
@@ -37,7 +37,7 @@ export function createGatewayClient(config: Settings) {
         method: "POST",
         redirect: "error",
         cache: "no-store",
-        signal: AbortSignal.timeout(8000),
+        signal: signal ?? AbortSignal.timeout(8000),
         headers: {
           "Content-Type": "application/json",
           "CF-Access-Client-Id": config.CF_ACCESS_CLIENT_ID,

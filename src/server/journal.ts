@@ -50,7 +50,7 @@ function visible(row: Entry) {
 }
 
 export function journalAdapter(gateway: Gateway): Gateway {
-  async function find(credential: Credential): Promise<{ row?: Entry } | { error: Reply }> {
+  async function find(credential: Credential, signal?: AbortSignal): Promise<{ row?: Entry } | { error: Reply }> {
     const name = "agentToken" in credential ? "agent_history" : "history";
     let last: Entry | undefined;
     let version: string | undefined;
@@ -65,6 +65,7 @@ export function journalAdapter(gateway: Gateway): Gateway {
           cursor_id: last?.id ?? null,
         },
         credential,
+        signal,
       );
       if (reply.status !== 200) return { error: reply };
       const data = reply.body as Period;
@@ -81,15 +82,15 @@ export function journalAdapter(gateway: Gateway): Gateway {
     return { error: unavailable };
   }
 
-  async function history(name: string, input: unknown, credential: Credential) {
-    const reply = await gateway(name, input, credential);
+  async function history(name: string, input: unknown, credential: Credential, signal?: AbortSignal) {
+    const reply = await gateway(name, input, credential, signal);
     if (reply.status !== 200) return reply;
     const data = reply.body as Period;
     let row = data.meals.find(isGoal);
     // Page counts are for the entire period. A setting on another page
     // still contributes to the count on this one.
     if (!row && data.days.some((d) => d.count && (d.day === "2199-01-01" || d.day === "2199-01-02"))) {
-      const found = await find(credential);
+      const found = await find(credential, signal);
       if ("error" in found) return found.error;
       row = found.row;
     }
@@ -117,6 +118,7 @@ export function journalAdapter(gateway: Gateway): Gateway {
           cursor_id: last.id,
         },
         credential,
+        signal,
       );
       if (next.status !== 200) return next;
       const page = next.body as Period;
@@ -135,11 +137,11 @@ export function journalAdapter(gateway: Gateway): Gateway {
     };
   }
 
-  return async (name, input, credential) => {
+  return async (name, input, credential, signal) => {
     if (name === "goal_get" || (name === "goal_set" && "idToken" in credential)) {
       const check = browser[name].input.safeParse(input);
       if (!check.success) return invalid;
-      const found = await find(credential);
+      const found = await find(credential, signal);
       if ("error" in found) return found.error;
       const row = found.row;
       const current = setting(row);
@@ -159,7 +161,7 @@ export function journalAdapter(gateway: Gateway): Gateway {
       if (!isGoal(saved) || saved.notes !== meal.notes) return unavailable;
       return { status: 200, body: setting(saved) };
     }
-    if (name === "history" || name === "agent_history") return history(name, input, credential);
+    if (name === "history" || name === "agent_history") return history(name, input, credential, signal);
     if (name === "agent_save" && "agentToken" in credential) {
       const check = agent.agent_save.input.safeParse(input);
       if (!check.success || reserved(check.data.meal)) return invalid;
