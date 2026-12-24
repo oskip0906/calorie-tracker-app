@@ -147,6 +147,7 @@ test("MCP saves use the complete local day across DST, updates and deletes, with
   for (let i = 0; i < 20; i++) await db("meal_create", { meal: meal(45, "2026-03-08T05:00Z") });
   const { draft_id } = await agent("preview_meal", meal(100.001));
   const saved = await agent("save_meal", { draft_id, confirmed: true });
+  assert.equal(saved.message, "Saved ~100 kcal. 2026-03-08 · 0.001 kcal over. Daily goal exceeded.");
   assert.deepEqual(saved.daily_goal, {
     date,
     timezone: "America/Toronto",
