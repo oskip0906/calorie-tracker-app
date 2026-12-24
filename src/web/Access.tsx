@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Icon } from "./Icon.js";
-import supper from "./supper.svg?no-inline";
 import { focus, Heading, limitAdvice, Notice, validZone, ZoneField, type Client } from "./ui.js";
 
 export type Access =
@@ -95,7 +94,6 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
   }
   return (
     <section className="access">
-      <img src={supper} alt="" />
       <div className="stack">
         {access === "loading" ? (
           <>

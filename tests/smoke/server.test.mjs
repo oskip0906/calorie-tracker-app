@@ -22,9 +22,9 @@ test("site serves only static assets and same-origin API, without public configu
   assert.equal((await fetch(base + "/api/config")).status, 404);
   assert.match(policy, /connect-src 'self';/);
   const script = await (await fetch(base + asset)).text();
-  const plate = script.match(/\/assets\/supper-[\w-]+\.svg/)?.[0];
-  assert.ok(plate, "Expected the journal illustration to be served from the app");
-  const drawing = await fetch(base + plate);
+  const mark = script.match(/\/assets\/favicon-[\w-]+\.svg/)?.[0];
+  assert.ok(mark, "Expected the app mark to be served from the app");
+  const drawing = await fetch(base + mark);
   assert.equal(drawing.status, 200);
   assert.match(drawing.headers.get("content-type"), /^image\/svg\+xml/);
   assert.doesNotMatch(script, /data:image\/svg/);

@@ -130,12 +130,12 @@ function App() {
       <header>
         <div className="wrap">
           <span className="brand">
-            <img src={tomato} width="37" height="37" alt="" />
+            <img src={tomato} width="22" height="22" alt="" />
             Calorie Tracker
           </span>
           <div id="navigation" ref={setNavigation} />
           <button
-            className="icon"
+            className="icon theme-toggle"
             aria-label={switchTheme}
             title={switchTheme}
             onClick={() => setTheme(dark ? "light" : "dark")}
