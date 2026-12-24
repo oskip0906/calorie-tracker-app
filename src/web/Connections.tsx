@@ -73,26 +73,43 @@ export function Consent({
       }
     >
       <div className="stack tight">
-        <h3>{pending.client_name}</h3>
-        <span className="small">Name supplied by the agent · Unverified</span>
-        <p>Only allow access if you started this connection and recognize the return address.</p>
+        <div className="between">
+          <h3>{pending.client_name}</h3>
+          <span className="small">Unverified name</span>
+        </div>
+        <p className="small">
+          Only allow access if you started this connection and recognize the return address.
+        </p>
         <p className="destination" dir="ltr">
           {pending.redirect_uri}
         </p>
-        <p className="small">Request expires {stamp(pending.expires_at, zone)}</p>
-        {expired && <p role="alert">Request expired. Start again from your agent.</p>}
+        {expired && <p role="alert" className="correction">Request expired. Start again from your agent.</p>}
       </div>
       {!online && <Notice kind="warn">Reconnect to respond to this request.</Notice>}
-      <hr className="rule" />
-      {ongoing && <p>Access renews automatically and lasts until you revoke it.</p>}
-      <h3>{ongoing ? "This agent can" : "For the next 24 hours, this agent can"}</h3>
-      <ul className="steps">
-        <li>Read your meal history and daily goal, if set</li>
-        <li>Create meals you confirm in the agent</li>
-        <li>Check whether a meal was saved</li>
-      </ul>
+      <dl className="terms">
+        <div>
+          <dt>Request expires</dt>
+          <dd>{stamp(pending.expires_at, zone, true)}</dd>
+        </div>
+        <div>
+          <dt>Access lasts</dt>
+          <dd>
+            {ongoing
+              ? "Until you revoke it. Access renews automatically."
+              : "24 hours after you approve."}
+          </dd>
+        </div>
+      </dl>
+      <div className="stack tight">
+        <h3>This agent can</h3>
+        <ul className="steps">
+          <li>Read your meal history and daily goal, if set</li>
+          <li>Create meals you confirm in the agent</li>
+          <li>Check whether a meal was saved</li>
+        </ul>
+      </div>
       <p className="small">
-        The agent can’t change your profile or edit or delete meals. You can revoke access at any time.
+        Can’t change your profile or edit or delete entries. Revoke access at any time.
       </p>
     </Modal>
   );
@@ -101,17 +118,27 @@ export function Consent({
 function ConnectionGuide() {
   const linkField = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState("");
+  const [copied, setCopied] = useState(false);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 
   async function copyLink() {
     const field = linkField.current;
     if (!field) return;
     try {
       await navigator.clipboard.writeText(field.value);
-      setFeedback("Link copied. Paste it in your agent’s MCP settings.");
+      setCopied(true);
+      setFeedback("Link copied.");
+      window.setTimeout(() => setCopied(false), 2000);
     } catch {
+      setCopied(false);
       field.focus();
       field.select();
-      setFeedback("Copy the selected link using your device’s Copy command.");
+      try {
+        field.setSelectionRange(0, field.value.length);
+      } catch {
+        // Fallback when setSelectionRange is unavailable.
+      }
+      setFeedback("Copy the selected link.");
     }
   }
 
@@ -119,7 +146,10 @@ function ConnectionGuide() {
     <section className="guide stack">
       <div className="stack tight">
         <h2>Connect an agent</h2>
-        <p className="muted">Use an agent that supports remote MCP with OAuth.</p>
+        <p className="small">
+          Add as a custom remote MCP server with OAuth in your chat assistant, then sign in with this
+          account to approve.
+        </p>
       </div>
       <div className="stack tight">
         <label htmlFor="mcp-link">MCP server URL</label>
@@ -132,38 +162,23 @@ function ConnectionGuide() {
             onFocus={(e) => e.currentTarget.select()}
           />
           <button id="copy-link" className="primary" onClick={copyLink}>
-            <Icon name="agents" /> Copy link
+            {copied ? "Copied" : "Copy link"}
           </button>
         </div>
-        {feedback && (
-          <p className="small" role="status">
-            {feedback}
-          </p>
+        {local && (
+          <p className="small">This is a local address. Only agents running on this computer can reach it.</p>
         )}
-      </div>
-      <ol className="steps">
-        <li>Choose <strong>Copy link</strong> above.</li>
-        <li>
-          In your agent’s <strong>Tools</strong> or <strong>Connectors</strong>, add a custom remote
-          MCP server and paste the URL.
-        </li>
-        <li>Sign in with the same account you use for this journal. Check the return address and approve access.</li>
-      </ol>
-      <hr className="rule" />
-      <div className="stack tight">
-        <h3>Log your first meal</h3>
-        <p>There’s no universal keyword. Send a meal photo and try “Log this meal in Calorie Tracker”.</p>
-        <p>Review the estimate, correct any details and confirm to save. Check <strong>Journal</strong> for the meal.</p>
-        <p className="small">Photos stay in chat.</p>
-      </div>
-      <div className="stack tight">
-        <h3>Ask for a report in chat</h3>
-        <p className="prompt-quote">“What did I eat today? Show each portion and how close I am to my goal.”</p>
-        <p className="prompt-quote">“Break down my last seven days by meal. Which day had the most calories?”</p>
-        <p className="small">
-          Reports use your journal’s time zone. Ask for a calendar week for Monday through Sunday.
-          Reading a report doesn’t change your journal.
+        <p className="small copy-status" role="status">
+          {feedback}
         </p>
+      </div>
+      <div className="guide-permissions stack tight">
+        <h3>What approved agents can do</h3>
+        <ul className="steps">
+          <li>Read your food history and daily goal</li>
+          <li>Add entries only after you confirm them</li>
+          <li>Never edit, delete, or change account settings</li>
+        </ul>
       </div>
     </section>
   );
@@ -214,11 +229,14 @@ export function Agents({
       sequence.current++;
     };
   }, [list, online]);
-  const hide = useCallback((key: string) => {
-    revoked.add(key);
-    setGrants((current) => current.filter((g) => connectionKey(g) !== key));
-    setConfirm((g) => (g && connectionKey(g) === key ? undefined : g));
-  }, [revoked]);
+  const hide = useCallback(
+    (key: string) => {
+      revoked.add(key);
+      setGrants((current) => current.filter((g) => connectionKey(g) !== key));
+      setConfirm((g) => (g && connectionKey(g) === key ? undefined : g));
+    },
+    [revoked],
+  );
   useEffect(() => {
     function receive(event: StorageEvent) {
       if (event.key === "calorie-revoke" && event.newValue) hide(event.newValue);
@@ -309,16 +327,37 @@ export function Agents({
     } catch {
       // With storage disabled, other tabs see the change on the next list read.
     }
-    setMessage("Access revoked. Saved meals stay in your journal.");
+    setMessage("Access revoked. Saved entries stay in your journal.");
     await list();
     focus("check-grants");
   }
+
   const locked = !!busy || !online;
   const expired = (g: Grant) => g.expires_at !== null && Date.parse(g.expires_at) <= now;
   const sorted = [...grants].sort((a, b) => Number(expired(a)) - Number(expired(b)));
+
   return (
     <>
-      <Heading>Agents</Heading>
+      <div className="page-head">
+        <div className="stack tight">
+          <Heading>Agents</Heading>
+          <p className="small">Manage chat assistants connected to your journal over MCP.</p>
+        </div>
+        <button
+          id="check-grants"
+          className={stale ? "outline" : "icon"}
+          disabled={locked || listing}
+          aria-label="Check agent access"
+          title="Check agent access"
+          onClick={() => {
+            setError("");
+            void list();
+          }}
+        >
+          <Icon name="refresh" />
+          {stale && "Retry"}
+        </button>
+      </div>
       {error && (
         <Modal
           title="Agent access"
@@ -346,72 +385,65 @@ export function Agents({
           <Notice kind="bad">{error}</Notice>
         </Modal>
       )}
-      <div role="status">{message && <Notice kind="ok">{message}</Notice>}</div>
-      <div className="account agents-grid">
-        <ConnectionGuide />
+      <div className="account agents-layout">
         <section className="grants stack" aria-busy={listing}>
-          <div className="between">
-            <h2>Agent access</h2>
-            <button
-              id="check-grants"
-              className={stale ? "outline" : "icon"}
-              disabled={locked || listing}
-              aria-label="Check agent access"
-              title="Check agent access"
-              onClick={() => {
-                setError("");
-                void list();
-              }}
-            >
-              <Icon name="refresh" />
-              {stale && "Check agent access"}
-            </button>
+          <h2>Connected agents</h2>
+          <div role="status" className={message ? undefined : "sr"}>
+            {message && <Notice kind="ok">{message}</Notice>}
           </div>
-          {listing && <p className="small">Checking agent access…</p>}
-          {stale && <p className="small">Agent access may be out of date. Check agent access to refresh.</p>}
-          {listState === "ready" && sorted.every(expired) && (
-            <p>No agents connected.</p>
+          {listing && !sorted.length && (
+            <div className="stack tight" aria-hidden="true">
+              <div className="skeleton" />
+            </div>
           )}
-          {sorted.map((g) => {
-            const state = expired(g) ? "Expired" : "Connected";
-            return (
-              <article className="record stack" key={connectionKey(g)}>
-                <div className="between">
-                  <h3>{g.client_name}</h3>
-                  <span className="flag">
-                    {state === "Connected" && !stale && <Icon name="check" />}
-                    {stale && "Last known · "}
-                    {state}
-                  </span>
-                </div>
-                <div className="stack tight">
-                  <p className="small">Approved {stamp(g.approved_at, zone)}</p>
-                  <p className="small">
-                    {g.expires_at === null
-                      ? "Access lasts until you revoke it."
-                      : `${state === "Connected" ? "Expires" : "Original expiry"} ${stamp(g.expires_at, zone)}`}
-                  </p>
-                </div>
-                {state === "Connected" && (
-                  <div>
-                    <button
-                      className="danger-ink"
-                      disabled={locked || stale || listing}
-                      onClick={() => setConfirm(g)}
-                      aria-label={`Revoke access for ${g.client_name}, approved ${stamp(g.approved_at, zone)}`}
-                    >
-                      Revoke access
-                    </button>
-                  </div>
-                )}
-              </article>
-            );
-          })}
-          <p className="small">
-            Agent names are unverified. Check the approval time, then choose <strong>Revoke access</strong>{" "}
-            and confirm to disconnect an agent. Your saved meals stay in place.
-          </p>
+          {listing && <p className="small sr">Checking…</p>}
+          {stale && <Notice kind="warn">Couldn’t refresh agent access.</Notice>}
+          {listState === "ready" && sorted.every(expired) && (
+            <p className="empty-inline muted">No agents connected.</p>
+          )}
+          {sorted.length > 0 && (
+            <div className="records">
+              {sorted.map((g) => {
+                const state = expired(g) ? "Expired" : "Connected";
+                return (
+                  <article className="record" key={connectionKey(g)}>
+                    <div className="record-info stack tight">
+                      <div className="record-title">
+                        <h3>{g.client_name}</h3>
+                        <span className={state === "Expired" ? "flag expired" : "flag"}>
+                          {stale && "Last known · "}
+                          {state}
+                        </span>
+                      </div>
+                      <p className="small">Approved {stamp(g.approved_at, zone)}</p>
+                      <p className="small">
+                        {g.expires_at === null
+                          ? "Access lasts until you revoke it."
+                          : `${state === "Connected" ? "Expires" : "Expired"} ${stamp(g.expires_at, zone)}`}
+                      </p>
+                    </div>
+                    {state === "Connected" && (
+                      <div className="record-action">
+                        <button
+                          className="outline danger-ink"
+                          disabled={locked || stale || listing}
+                          onClick={() => setConfirm(g)}
+                          aria-label={`Revoke access for ${g.client_name}, approved ${stamp(g.approved_at, zone)}`}
+                        >
+                          Revoke access
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+          {sorted.length > 0 && (
+            <p className="small">Agent names are unverified. Check approval times before revoking.</p>
+          )}
         </section>
+        <ConnectionGuide />
       </div>
       {pending && (
         <Consent
@@ -450,7 +482,7 @@ export function Agents({
             <h3>{confirm.client_name}</h3>
             <p className="small">Approved {stamp(confirm.approved_at, zone)}</p>
           </div>
-          <p>An action already in progress may finish. Meals already saved will stay in your journal.</p>
+          <p>An action already in progress may finish. Entries already saved will stay in your journal.</p>
         </Modal>
       )}
     </>
@@ -464,7 +496,6 @@ export function Settings({
   changeZone,
   theme,
   setTheme,
-  agents,
 }: {
   db: Client;
   zone: string;
@@ -472,7 +503,6 @@ export function Settings({
   changeZone: (s: string) => void;
   theme: Theme;
   setTheme: (theme: Theme) => void;
-  agents: () => void;
 }) {
   const [nextZone, setZone] = useState(zone);
   const [confirm, setConfirm] = useState<"zone" | "leave" | null>(null);
@@ -496,6 +526,7 @@ export function Settings({
         changeZone(profile.data.timezone);
         setZone(profile.data.timezone);
         setMessage("Time zone updated.");
+        focus("zone");
       } else await db.logout();
     } catch {
       setError(
@@ -508,77 +539,87 @@ export function Settings({
       setConfirm(null);
     }
   }
+  const zoneChanged = zone !== nextZone;
+
   return (
     <>
-      <Heading>Settings</Heading>
+      <div className="page-head">
+        <div className="stack tight">
+          <Heading>Settings</Heading>
+          <p className="small">Preferences for your journal, appearance, and account.</p>
+        </div>
+      </div>
       {error && <Notice kind="bad">{error}</Notice>}
       <div role="status">
         {(busy || message) && <Notice kind={busy ? "" : "ok"}>{busy || message}</Notice>}
       </div>
       <div className="account settings-list">
         <section className="setting-row">
-          <div className="setting-meta stack tight">
-            <h2>Journal time</h2>
-            <p className="muted">Your day starts at midnight in this time zone, even when you travel.</p>
+          <div className="stack tight">
+            <label htmlFor="zone" className="setting-label">
+              Time zone
+            </label>
+            <p className="small">Groups foods by local day and resets your daily goal at midnight.</p>
           </div>
-          <div className="setting-control stack">
+          <div className="setting-control zone-inline">
             <ZoneField
               value={nextZone}
+              labeled={false}
               change={(v) => {
                 setZone(v);
                 setZoneError("");
               }}
               error={zoneError}
             />
-            <div>
-              <button
-                className="primary"
-                disabled={!!busy || !online || zone === nextZone}
-                onClick={() => {
-                  if (validZone(nextZone)) setConfirm("zone");
-                  else {
-                    setZoneError("Choose a valid IANA time zone.");
-                    focus("zone");
-                  }
-                }}
-              >
-                Review change
-              </button>
-            </div>
+            <button
+              className={zoneChanged ? "primary" : "outline"}
+              disabled={!!busy || !online || !zoneChanged}
+              onClick={() => {
+                if (validZone(nextZone)) setConfirm("zone");
+                else {
+                  setZoneError("Choose a valid time zone from the list.");
+                  focus("zone");
+                }
+              }}
+            >
+              Change
+            </button>
           </div>
         </section>
         <section className="setting-row">
-          <div className="setting-meta stack tight">
+          <div className="stack tight">
             <h2>Appearance</h2>
-            <p className="muted">Match your device or choose a fixed theme.</p>
+            <p className="small">Choose how Calorie Tracker looks on this device.</p>
           </div>
           <div className="setting-control">
             <div className="options" role="group" aria-label="Theme">
-              {(["system", "light", "dark"] as const).map((v) => (
+              {(
+                [
+                  ["system", "System"],
+                  ["light", "Light"],
+                  ["dark", "Dark"],
+                ] as const
+              ).map(([v, text]) => (
                 <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>
-                  <Icon name={v === "system" ? "system" : v === "light" ? "noon" : "night"} />
-                  {v[0]!.toUpperCase() + v.slice(1)}
+                  {text}
                 </button>
               ))}
             </div>
           </div>
         </section>
         <section className="setting-row">
-          <div className="setting-meta stack tight">
+          <div className="stack tight">
             <h2>Account</h2>
-            <p>Signed in with {providerName()}</p>
-            <p className="muted">
-              Signing out leaves connected agents active. Go to Agents to revoke access.
-            </p>
+            <p className="small">Signed in with {providerName()}. Only your account ID is stored.</p>
           </div>
           <div className="setting-control">
             <div className="row account-actions">
-              <button className="soft" onClick={agents}>
-                <Icon name="agents" /> Manage agents
-              </button>
               <button className="outline" disabled={!!busy || !online} onClick={() => setConfirm("leave")}>
                 Sign out
               </button>
+              <a className="text-link" href="/privacy.html">
+                Privacy
+              </a>
             </div>
           </div>
         </section>
@@ -600,7 +641,7 @@ export function Settings({
                 Cancel
               </button>
               <ConfirmButton
-                className={confirm === "zone" ? "primary" : "danger"}
+                className="primary"
                 disabled={!!busy || !online}
                 onClick={apply}
               >
@@ -614,13 +655,10 @@ export function Settings({
               <p>
                 {zone} → <b>{nextZone}</b>
               </p>
-              <p>
-                Entries may move to a different day and totals may change. The moment you ate each meal stays
-                the same.
-              </p>
+              <p>Logged foods may move to another day and totals may change.</p>
             </>
           ) : (
-            <p>Sign in again to open your history. Connected agents remain active.</p>
+            <p>Connected agents remain active.</p>
           )}
         </Modal>
       )}

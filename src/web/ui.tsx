@@ -9,17 +9,18 @@ export function focus(id: string) {
   requestAnimationFrame(() => document.getElementById(id)?.focus());
 }
 
-export function Heading({ children, right }: { children: string; right?: ReactNode }) {
+export function Heading({ children, page }: { children: ReactNode; page?: string }) {
+  const mounted = useRef(false);
+  const topic = page ?? children;
+  // Announce a new page or access state, but not every date chosen from the toolbar.
   useLayoutEffect(() => {
-    document.getElementById("heading")?.focus({ preventScroll: true });
-  }, [children]);
+    if (mounted.current) document.getElementById("heading")?.focus({ preventScroll: true });
+    else mounted.current = true;
+  }, [topic]);
   return (
-    <div className="between title">
-      <h1 tabIndex={-1} id="heading">
-        {children}
-      </h1>
-      {right}
-    </div>
+    <h1 tabIndex={-1} id="heading">
+      {children}
+    </h1>
   );
 }
 
@@ -38,7 +39,6 @@ type DialogProps = {
   actions: ReactNode;
   cancel: () => void;
   busy?: boolean;
-  wide?: boolean;
 };
 
 type ConfirmProps = {
@@ -84,7 +84,7 @@ export function ConfirmButton({ children, className, disabled, onClick, form }: 
   );
 }
 
-export function Modal({ title, children, actions, cancel, busy = false, wide = false }: DialogProps) {
+export function Modal({ title, children, actions, cancel, busy = false }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -103,7 +103,6 @@ export function Modal({ title, children, actions, cancel, busy = false, wide = f
 
   return (
     <dialog
-      className={wide ? "wide" : ""}
       ref={ref}
       aria-labelledby="dialog-title"
       onCancel={(e) => {
@@ -181,26 +180,30 @@ export function pretty(
 
 export function stamp(instant: string, zone: string, precise = false) {
   const { date, time, offset } = local(instant, zone);
-  const seconds = instant.match(/T\d\d:\d\d(:\d\d(?:\.\d+)?)/)?.[1] ?? "";
-  return `${pretty(date)} · ${time}${precise ? seconds : seconds.slice(0, 3)} ${zone} (UTC${offset})`;
+  const rawSeconds = instant.match(/T\d\d:\d\d(:\d\d(?:\.\d+)?)/)?.[1] ?? "";
+  const cleanSeconds = rawSeconds.replace(/\.0+$/, "");
+  const timePart = precise && cleanSeconds !== ":00" ? `${time}${cleanSeconds}` : time;
+  const zonePart = precise && zone !== "UTC" ? `${zone} (UTC${offset})` : zone;
+  return `${pretty(date)} · ${timePart} ${zonePart}`;
 }
 
 export function kcal(value: number) {
   return Math.round(value).toLocaleString("en-US");
 }
 
-export function Estimate({ value }: { value: number }) {
+export function Estimate({ value, unit = true }: { value: number; unit?: boolean }) {
   return (
     <span className="estimate">
       <span className="sr">About {kcal(value)} kilocalories</span>
       <span aria-hidden="true">
-        ≈{kcal(value)} <small>kcal</small>
+        ≈{kcal(value)}
+        {unit && <small> kcal</small>}
       </span>
     </span>
   );
 }
 
-export function Items({ meal, precise = false }: { meal: Meal; precise?: boolean }) {
+export function Items({ meal }: { meal: Meal }) {
   return (
     <>
       <div className="foods">
@@ -210,7 +213,7 @@ export function Items({ meal, precise = false }: { meal: Meal; precise?: boolean
             <span className="muted">{item.portion}</span>
             <span>
               <span className="sr">Estimated </span>
-              {precise ? item.kcal : kcal(item.kcal)} kcal
+              {item.kcal} kcal
             </span>
           </div>
         ))}
@@ -225,9 +228,9 @@ export function Review({ meal, zone }: { meal: Meal; zone: string }) {
     <div className="stack tight">
       <h3>{meal.label}</h3>
       <p className="small">{stamp(meal.occurred_at, zone, true)}</p>
-      <Items meal={meal} precise />
+      <Items meal={meal} />
       <div className="between review-total">
-        <b>Estimate</b>
+        <b>Total</b>
         <Estimate value={total(meal)} />
       </div>
     </div>
@@ -239,23 +242,26 @@ export function ZoneField({
   value,
   change,
   error,
+  labeled = true,
 }: {
   value: string;
   change: (zone: string) => void;
   error?: string;
+  labeled?: boolean;
 }) {
   return (
     <div className="stack tight">
-      <label htmlFor="zone">Time zone</label>
+      {labeled && <label htmlFor="zone">Time zone</label>}
       <input
         id="zone"
         list="zones"
         required
         value={value}
+        placeholder="Search by city or UTC"
         autoComplete="off"
         spellCheck={false}
         aria-invalid={!!error}
-        aria-describedby={error ? "zone-error" : "zone-hint"}
+        aria-describedby={error ? "zone-error" : undefined}
         onFocus={(e) => e.target.select()}
         onChange={(e) => change(e.target.value)}
       />
@@ -264,9 +270,6 @@ export function ZoneField({
           <option key={z} value={z} />
         ))}
       </datalist>
-      <p className="small" id="zone-hint">
-        Search by city, or choose UTC.
-      </p>
       {error && (
         <Notice kind="bad">
           <span id="zone-error">{error}</span>

@@ -115,6 +115,7 @@ function App() {
     };
   }, [check, invalidate]);
 
+  const signedIn = typeof access === "object" && !!access.zone;
   return (
     <>
       <a
@@ -130,7 +131,7 @@ function App() {
       <header>
         <div className="wrap">
           <span className="brand">
-            <img src={tomato} width="22" height="22" alt="" />
+            <img src={tomato} width="20" height="20" alt="" />
             Calorie Tracker
           </span>
           <div id="navigation" ref={setNavigation} />
@@ -144,11 +145,11 @@ function App() {
           </button>
         </div>
       </header>
-      <main className="wrap" id="app" tabIndex={-1}>
-        {typeof access === "object" && access.zone && navigation ? (
+      <main className={signedIn || access === "loading" ? "wrap" : "wrap wrap-access"} id="app" tabIndex={-1}>
+        {signedIn && navigation ? (
           <Journal
             db={access.db}
-            initialZone={access.zone}
+            initialZone={access.zone!}
             online={online}
             navigation={navigation}
             theme={theme}

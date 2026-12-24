@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Icon } from "./Icon.js";
 import { focus, Heading, limitAdvice, Notice, validZone, ZoneField, type Client } from "./ui.js";
 
 export type Access =
@@ -66,9 +65,6 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
   const failed = new URLSearchParams(location.search).get("signin") === "failed";
   const locked = busy || !online;
   const connecting = !!authorizationTicket();
-  const description = (
-    <p className="muted">Calorie Tracker lets you log meals, add up calories and review your history.</p>
-  );
 
   async function start(leave: boolean) {
     if (typeof access === "string" || locked || (full && !leave)) return;
@@ -92,96 +88,144 @@ export function Start({ access, online, refresh }: { access: Access; online: boo
       setBusy(false);
     }
   }
-  return (
-    <section className="access">
-      <div className="stack">
-        {access === "loading" ? (
-          <>
+
+  if (access === "loading") {
+    return (
+      <section className="access access-loading">
+        <div className="stack">
+          <div className="sr">
             <Heading>Checking access…</Heading>
-            <p role="status">Looking for your journal.</p>
-          </>
-        ) : access === "failed" ? (
+          </div>
+          <div className="skeleton access-skel-title" aria-hidden="true" />
+          <div className="skeleton access-skel-line" aria-hidden="true" />
+          <div className="skeleton access-skel-btn" aria-hidden="true" />
+          <p role="status" className="sr">
+            Looking for your journal.
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  const showOverview = typeof access === "string" && (access === "login" || access === "expired");
+
+  return (
+    <section className={showOverview ? "access access-split" : "access access-single"}>
+      <div className="access-panel stack">
+        {access === "failed" ? (
           <>
-            <Heading>Journal unavailable</Heading>
-            {description}
-            <Notice kind="bad">We couldn’t check your access. Check your connection and try again.</Notice>
-            <button className="primary" disabled={!online} onClick={refresh}>
-              Retry
-            </button>
+            <div className="stack tight">
+              <Heading>Journal unavailable</Heading>
+              <p className="muted">We couldn’t reach your journal right now.</p>
+            </div>
+            <Notice kind="bad">Couldn’t check access. Check your connection and try again.</Notice>
+            <div className="access-actions">
+              <button className="primary" disabled={!online} onClick={refresh}>
+                Retry
+              </button>
+            </div>
           </>
         ) : typeof access === "string" ? (
           <>
-            <Heading>
-              {access === "expired"
-                ? "Session expired"
-                : failed
-                  ? "Sign-in failed"
+            <div className="stack tight">
+              <Heading>
+                {access === "expired"
+                  ? "Session expired"
+                  : failed
+                    ? "Sign-in failed"
+                    : connecting
+                      ? "Connect agent"
+                      : "Sign in"}
+              </Heading>
+              <p className="muted">
+                {access === "expired"
+                  ? "Your session ended. Sign in again to open your journal."
                   : connecting
-                    ? "Connect your agent"
-                    : "Your meal journal"}
-            </Heading>
-            {connecting ? (
-              <p>Sign in to review the request. Your agent can only access your journal after you approve.</p>
-            ) : (
-              description
-            )}
-            {failed && (
-              <Notice kind="bad">Sign-in was canceled or unavailable. Try again when you’re ready.</Notice>
-            )}
-            <button className="primary" disabled={!online} onClick={signIn}>
-              Continue with {providerName()} <Icon name="arrow" />
-            </button>
+                    ? "Sign in to review the request. Agents can only access your journal after you approve."
+                    : "Open your private calorie journal and daily progress."}
+              </p>
+            </div>
+            {failed && <Notice kind="bad">Sign-in was canceled or unavailable.</Notice>}
+            <div className="access-actions">
+              <button className="primary access-cta" disabled={!online} onClick={signIn}>
+                Continue with {providerName()}
+              </button>
+            </div>
+            <p className="small">
+              We only store an anonymous account ID, never your name, email, or photo. No ads or tracking.
+            </p>
           </>
         ) : (
           <>
             {access.denied ? (
               <>
-                <Heading>Access denied</Heading>
-                <p>You don’t have access to this request.</p>
-                <button className="primary" disabled={locked} onClick={refresh}>
-                  Return to journal
-                </button>
+                <div className="stack tight">
+                  <Heading>Access denied</Heading>
+                  <p className="muted">You don’t have access to this request.</p>
+                </div>
+                <div className="access-actions">
+                  <button className="primary" disabled={locked} onClick={refresh}>
+                    Return to journal
+                  </button>
+                </div>
               </>
             ) : full ? (
               <>
-                <Heading>Calorie Tracker is full</Heading>
-                <p role="status">
-                  We can’t create a new journal right now. If you already have one, sign out and use the
-                  account you used to create it.
-                </p>
+                <div className="stack tight">
+                  <Heading>Calorie Tracker is full</Heading>
+                  <p role="status" className="muted">
+                    New journals are unavailable right now. If you already have one, sign out and use that
+                    account.
+                  </p>
+                </div>
               </>
             ) : (
               <>
-                <Heading>Set your time zone</Heading>
-                <p>
-                  Meals are grouped by day in this time zone on all your devices. You can change it in
-                  Settings.
-                </p>
+                <div className="stack tight">
+                  <Heading>Time zone</Heading>
+                  <p className="muted">
+                    Used to group foods by local day and reset your daily goal at midnight.
+                  </p>
+                </div>
                 <ZoneField
                   value={zone}
+                  labeled={false}
                   change={(v) => {
                     setZone(v);
                     setZoneError("");
                   }}
                   error={zoneError}
                 />
-                <button className="primary" disabled={locked} onClick={() => void start(false)}>
-                  Confirm time zone
-                </button>
+                <div className="access-actions">
+                  <button className="primary access-cta" disabled={locked} onClick={() => void start(false)}>
+                    Continue
+                  </button>
+                </div>
               </>
             )}
             {error && <Notice kind="bad">{error}</Notice>}
-            <button disabled={locked} onClick={() => void start(true)}>
+            <button className="outline" disabled={locked} onClick={() => void start(true)}>
               Sign out
             </button>
           </>
         )}
-        {typeof access === "string" && access !== "loading" && (
+        {typeof access === "string" && (
           <a className="text-link" href="/privacy.html">
             Privacy
           </a>
         )}
       </div>
+
+      {showOverview && (
+        <aside className="access-overview stack" aria-label="About Calorie Tracker">
+          <h2>A private daily food log</h2>
+          <ul className="steps">
+            <li>Log foods, portions and calories in one list.</li>
+            <li>See what’s left of your daily goal and review the last seven days.</li>
+            <li>Approve a chat agent to read your journal and add foods you confirm.</li>
+          </ul>
+        </aside>
+      )}
     </section>
   );
 }

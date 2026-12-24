@@ -11,7 +11,7 @@ npm ci
 npm start
 ```
 
-Open [the demo](http://127.0.0.1:3000), choose **Continue with local sign-in**, select Alice or Bob and confirm your time zone. In **Journal**, choose **Add meal** and enter a food, portion and estimated kcal. Review and save the meal.
+Open [the demo](http://127.0.0.1:3000), choose **Continue with local sign-in**, select Alice or Bob and confirm your time zone. In **Journal**, choose **Add food**, enter a food and its estimated calories, then choose **Save entry**.
 
 **Use synthetic data only.** Anyone on this computer can select either account. Ctrl+C stops the demo and clears its data.
 

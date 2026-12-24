@@ -13,10 +13,6 @@ test("the signed-out home links to privacy even when the access check fails", as
     await until(`document.querySelector('h1')?.textContent === "${heading}"`);
     assert.equal(await run("document.title"), "Calorie Tracker");
     assert.match(await run("document.querySelector('.access button:enabled').innerText"), action);
-    assert.match(
-      await run("document.body.innerText"),
-      /Calorie Tracker lets you log meals, add up calories and review your history\./,
-    );
     const link = `document.querySelector('a[href="/privacy.html"]')`;
     assert.equal(await run(`${link}.innerText`), "Privacy");
     await run(`localStorage.setItem('calorie-theme', '${theme}')`);
@@ -30,7 +26,7 @@ test("the signed-out home links to privacy even when the access check fails", as
   }
 
   await send("Page.navigate", { url: origin });
-  await openPrivacy("Your meal journal", /^Continue with /, "light");
+  await openPrivacy("Sign in", /^Continue with /, "light");
   await send("Network.setBlockedURLs", { urls: ["*/api/session"] });
   await run(`document.querySelector('a[href="/"]').click()`);
   await openPrivacy("Journal unavailable", /^Retry$/, "dark");
