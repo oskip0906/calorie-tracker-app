@@ -116,7 +116,7 @@ function ConnectionGuide() {
   }
 
   return (
-    <section className="panel stack">
+    <section className="guide stack">
       <div className="stack tight">
         <h2>Connect an agent</h2>
         <p className="muted">Use an agent that supports remote MCP with OAuth.</p>
@@ -135,9 +135,11 @@ function ConnectionGuide() {
             <Icon name="agents" /> Copy link
           </button>
         </div>
-        <p className="small" role="status">
-          {feedback}
-        </p>
+        {feedback && (
+          <p className="small" role="status">
+            {feedback}
+          </p>
+        )}
       </div>
       <ol className="steps">
         <li>Choose <strong>Copy link</strong> above.</li>
@@ -156,8 +158,8 @@ function ConnectionGuide() {
       </div>
       <div className="stack tight">
         <h3>Ask for a report in chat</h3>
-        <p>“What did I eat today? Show each portion and how close I am to my goal.”</p>
-        <p>“Break down my last seven days by meal. Which day had the most calories?”</p>
+        <p className="prompt-quote">“What did I eat today? Show each portion and how close I am to my goal.”</p>
+        <p className="prompt-quote">“Break down my last seven days by meal. Which day had the most calories?”</p>
         <p className="small">
           Reports use your journal’s time zone. Ask for a calendar week for Monday through Sunday.
           Reading a report doesn’t change your journal.
@@ -345,9 +347,9 @@ export function Agents({
         </Modal>
       )}
       <div role="status">{message && <Notice kind="ok">{message}</Notice>}</div>
-      <div className="account">
+      <div className="account agents-grid">
         <ConnectionGuide />
-        <section className="panel stack" aria-busy={listing}>
+        <section className="grants stack" aria-busy={listing}>
           <div className="between">
             <h2>Agent access</h2>
             <button
@@ -513,37 +515,44 @@ export function Settings({
       <div role="status">
         {(busy || message) && <Notice kind={busy ? "" : "ok"}>{busy || message}</Notice>}
       </div>
-      <div className="account">
-        <section className="panel stack">
-          <h2>Journal time</h2>
-          <p className="muted">Your day starts at midnight in this time zone, even when you travel.</p>
-          <ZoneField
-            value={nextZone}
-            change={(v) => {
-              setZone(v);
-              setZoneError("");
-            }}
-            error={zoneError}
-          />
-          <div>
-            <button
-              className="primary"
-              disabled={!!busy || !online || zone === nextZone}
-              onClick={() => {
-                if (validZone(nextZone)) setConfirm("zone");
-                else {
-                  setZoneError("Choose a valid IANA time zone.");
-                  focus("zone");
-                }
+      <div className="account settings-list">
+        <section className="setting-row">
+          <div className="setting-meta stack tight">
+            <h2>Journal time</h2>
+            <p className="muted">Your day starts at midnight in this time zone, even when you travel.</p>
+          </div>
+          <div className="setting-control stack">
+            <ZoneField
+              value={nextZone}
+              change={(v) => {
+                setZone(v);
+                setZoneError("");
               }}
-            >
-              Review change
-            </button>
+              error={zoneError}
+            />
+            <div>
+              <button
+                className="primary"
+                disabled={!!busy || !online || zone === nextZone}
+                onClick={() => {
+                  if (validZone(nextZone)) setConfirm("zone");
+                  else {
+                    setZoneError("Choose a valid IANA time zone.");
+                    focus("zone");
+                  }
+                }}
+              >
+                Review change
+              </button>
+            </div>
           </div>
         </section>
-        <div className="stack">
-          <section className="panel stack">
+        <section className="setting-row">
+          <div className="setting-meta stack tight">
             <h2>Appearance</h2>
+            <p className="muted">Match your device or choose a fixed theme.</p>
+          </div>
+          <div className="setting-control">
             <div className="options" role="group" aria-label="Theme">
               {(["system", "light", "dark"] as const).map((v) => (
                 <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>
@@ -552,14 +561,18 @@ export function Settings({
                 </button>
               ))}
             </div>
-          </section>
-          <section className="panel stack">
+          </div>
+        </section>
+        <section className="setting-row">
+          <div className="setting-meta stack tight">
             <h2>Account</h2>
             <p>Signed in with {providerName()}</p>
             <p className="muted">
               Signing out leaves connected agents active. Go to Agents to revoke access.
             </p>
-            <div className="row">
+          </div>
+          <div className="setting-control">
+            <div className="row account-actions">
               <button className="soft" onClick={agents}>
                 <Icon name="agents" /> Manage agents
               </button>
@@ -567,8 +580,8 @@ export function Settings({
                 Sign out
               </button>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
       </div>
       {confirm && (
         <Modal

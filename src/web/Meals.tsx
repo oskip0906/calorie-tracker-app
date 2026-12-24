@@ -3,7 +3,6 @@ import { local, type Period, type Entry } from "../shared/meal.js";
 import { mealCount, shift, today } from "./history.js";
 import { Icon } from "./Icon.js";
 import { Estimate, Items, Modal, kcal, pretty } from "./ui.js";
-import supper from "./supper.svg?no-inline";
 
 const short = (day: string) => pretty(day, { month: "short", day: "numeric" });
 const dateOnly = { weekday: "short", month: "short", day: "numeric" } as const;
@@ -148,16 +147,17 @@ export function Summary({
             {!week && <> · {day === current ? "Today" : short(day)}</>}
           </p>
         </div>
-        <img src={supper} alt="" />
         <div className="hero-foot">
-          <button onClick={week ? () => open(day) : history}>
+          <button className="rail-link" onClick={week ? () => open(day) : history}>
             {week ? "Open " + short(day) : "View 7-day history"} <Icon name="arrow" />
           </button>
         </div>
       </div>
       {children}
       <div className="local">
-        <Icon name="clock" /> {data.timezone}
+        <span className="local-zone">
+          <Icon name="clock" /> {data.timezone}
+        </span>
         {day !== current && (
           <button className="soft" onClick={() => open(current)}>
             Today
@@ -171,7 +171,7 @@ export function Summary({
 export function DailyEstimates({ data, open }: { data: Period; open: (day: string) => void }) {
   const peak = Math.max(...data.days.map((d) => d.total_kcal ?? 0));
   return (
-    <div className="panel table-wrap">
+    <div className="table-wrap">
       <table>
         <caption>Daily estimates</caption>
         <thead>
@@ -184,7 +184,7 @@ export function DailyEstimates({ data, open }: { data: Period; open: (day: strin
         </thead>
         <tbody>
           {data.days.map(({ day, count, total_kcal }) => (
-            <tr key={day}>
+            <tr key={day} className={total_kcal === null ? "no-entries" : undefined}>
               <th scope="row">
                 <button id={"day-" + day} onClick={() => open(day)} aria-label={"Open " + pretty(day)}>
                   {pretty(day, dateOnly)}
@@ -194,7 +194,7 @@ export function DailyEstimates({ data, open }: { data: Period; open: (day: strin
               <td className="track" aria-hidden="true">
                 {total_kcal !== null && total_kcal > 0 && (
                   <svg aria-hidden="true">
-                    <rect width={(total_kcal / peak) * 100 + "%"} height="11" />
+                    <rect width={(total_kcal / peak) * 100 + "%"} height="6" />
                   </svg>
                 )}
               </td>
@@ -203,7 +203,9 @@ export function DailyEstimates({ data, open }: { data: Period; open: (day: strin
           ))}
         </tbody>
       </table>
-      <p className="small">Only recorded meals are counted. A day without entries has no estimate.</p>
+      <p className="small table-note">
+        Only recorded meals are counted. A day without entries has no estimate.
+      </p>
     </div>
   );
 }
@@ -231,8 +233,8 @@ export function MealList({ data, disabled, expanded, toggle, edit, more, agents 
         </button>
       </div>
       {!data.meals.length && (
-        <div className="panel stack empty">
-          <span className="medallion">
+        <div className="stack empty">
+          <span className="empty-icon">
             <Icon name="bowl" />
           </span>
           <h3>Nothing recorded for this day</h3>
@@ -245,7 +247,6 @@ export function MealList({ data, disabled, expanded, toggle, edit, more, agents 
       )}
       {data.meals.map((meal) => {
         const { time } = local(meal.occurred_at, data.timezone);
-        const symbol = time < "05:00" || time >= "17:00" ? "night" : time < "12:00" ? "morning" : "noon";
         const open = expanded.includes(meal.id);
         return (
           <details
@@ -257,14 +258,11 @@ export function MealList({ data, disabled, expanded, toggle, edit, more, agents 
             }}
           >
             <summary id={"meal-" + meal.id}>
-              <span className={"stamp " + symbol}>
-                <Icon name={symbol} />
-              </span>
+              <time className="time" dateTime={meal.occurred_at}>
+                {time}
+              </time>
               <span className="meal-title">
                 <b>{meal.label}</b>
-                <time className="time" dateTime={meal.occurred_at}>
-                  {time}
-                </time>
               </span>
               <Estimate value={meal.total_kcal} />
               <Icon name="down" />

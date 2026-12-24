@@ -20,9 +20,13 @@ export function DailyGoal({
 }) {
   if (goal === undefined)
     return (
-      <section className="panel goal" aria-label="Daily goal" aria-busy="true">
-        <h3>Daily goal</h3>
-        <p className="small">Loading…</p>
+      <section className="goal" aria-label="Daily goal" aria-busy="true">
+        <div className="between">
+          <div>
+            <h3>Daily goal</h3>
+            <p className="small">Loading…</p>
+          </div>
+        </div>
         <div className="skeleton" aria-hidden="true" />
       </section>
     );
@@ -39,15 +43,15 @@ export function DailyGoal({
     );
   const progress = goal.kcal && dailyProgress(goal.kcal, total);
   return (
-    <section className="panel goal" aria-label="Daily goal">
+    <section className="goal" aria-label="Daily goal">
       <div className="between">
-        <div>
+        <div className="goal-head">
           <h3>Daily goal</h3>
-          <p className="small">{goal.kcal ? amount(goal.kcal) : "Optional"}</p>
+          <span className="small">{goal.kcal ? amount(goal.kcal) : "Optional"}</span>
         </div>
         <button
           id="daily-goal"
-          className="soft"
+          className="soft compact-btn"
           disabled={disabled}
           onClick={() => edit(goal)}
           aria-label={goal.kcal ? "Edit daily goal" : "Set daily goal"}
@@ -68,14 +72,14 @@ export function DailyGoal({
               max={progress.goal_kcal}
               value={Math.min(progress.logged_kcal, progress.goal_kcal)}
             />
-            <p>
+            <div className="goal-status">
               <strong>
                 {progress.over_kcal
                   ? amount(progress.over_kcal) + " over"
                   : amount(progress.left_kcal) + " left"}
               </strong>
-            </p>
-            {progress.warning && <p className="goal-warning">{progress.warning}</p>}
+              {progress.warning && <span className="goal-warning">{progress.warning}</span>}
+            </div>
           </>
         )}
       </div>
