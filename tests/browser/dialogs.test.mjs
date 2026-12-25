@@ -594,29 +594,46 @@ test("copy link offers feedback and a selected fallback on mobile", async (t) =>
   const { run, until, origin } = await journal(t, 320);
   await run("document.querySelector('#nav-agents').click()");
   await until("document.querySelector('#copy-link')");
+  const status = "document.querySelector('.guide [role=status]').textContent";
+  assert.equal(await run(status), "");
   assert.equal(await run("document.querySelector('#mcp-link').value"), origin + "/mcp");
   assert.equal(await run("document.documentElement.scrollWidth <= innerWidth"), true);
   await run(
     "Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => window.copied = text}})",
   );
   await run("document.querySelector('#copy-link').click()");
-  await until("document.body.innerText.includes('Link copied')");
+  await until(`${status}.includes('Link copied')`);
   assert.equal(await run("window.copied"), origin + "/mcp");
+  await run("document.querySelector('.guide summary').click()");
+  assert.match(await run(status), /Link copied/);
   await run("navigator.clipboard.writeText = async () => { throw Error() }");
   await run("document.querySelector('#copy-link').click()");
-  await until("document.body.innerText.includes('Copy the selected link')");
+  await until(`${status}.includes('Copy the selected link')`);
   assert.ok(
     await run(
-      "document.activeElement.id === 'mcp-link' && document.activeElement.selectionEnd === document.activeElement.value.length",
+      "document.activeElement.id === 'mcp-link' && document.activeElement.selectionStart === 0 && document.activeElement.selectionEnd === document.activeElement.value.length",
     ),
   );
 });
 
-test("the mobile agent guide keeps three setup steps and report examples", async (t) => {
-  const { run, until, size } = await journal(t, 320);
+test("the mobile agent guide offers manual setup, access management and report examples", async (t) => {
+  const { run, until, size, key } = await journal(t, 320);
   await run("document.querySelector('#nav-agents').click()");
   await until("document.querySelector('#copy-link')");
+  const url = await run("location.href");
+  await run("document.querySelector('.manage-access').focus()");
+  await key("Enter", 13);
+  await until("document.activeElement.id === 'agent-access'");
+  assert.equal(await run("location.href"), url);
+  await run("document.querySelectorAll('.guide summary').forEach(el => el.click())");
   const guide = await run("document.querySelector('.account').innerText");
+  assert.match(guide, /public HTTPS address/);
+  assert.match(guide, /ChatGPT web.*Plugins.*Add custom MCP server/s);
+  assert.match(guide, /Gemini Connected Apps.*Custom apps/s);
+  assert.deepEqual(await run("Array.from(document.querySelectorAll('.guide a'), a => [a.href, a.target, a.rel])"), [
+    ["https://chatgpt.com/plugins", "_blank", "noopener noreferrer"],
+    ["https://gemini.google.com/apps", "_blank", "noopener noreferrer"],
+  ]);
   assert.match(guide, /remote MCP with OAuth/);
   assert.match(guide, /Tools or Connectors.*custom remote MCP server.*paste the URL/);
   assert.match(guide, /same account.*approve access/);
@@ -624,13 +641,13 @@ test("the mobile agent guide keeps three setup steps and report examples", async
   assert.match(guide, /no universal keyword.*Log this meal in Calorie Tracker/);
   assert.match(guide, /Review the estimate.*confirm to save.*Journal/);
   assert.match(guide, /Revoke access.*confirm to disconnect/);
-  assert.equal(await run("document.querySelectorAll('ol.steps li').length"), 3);
   assert.match(guide, /What did I eat today/);
   assert.match(guide, /Break down my last seven days by meal/);
   assert.equal(await run("document.querySelector('.account textarea, #copy-instructions')"), null);
   for (const width of [320, 768, 1280]) {
     await size(width, 800);
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
+    assert.equal(await run("document.querySelector('.manage-access').offsetWidth > 0"), width < 900);
   }
 });
 

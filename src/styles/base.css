@@ -112,6 +112,7 @@ textarea {
   min-width: 0;
 }
 button,
+:where(.agents-grid .claude-setup),
 nav a {
   display: inline-flex;
   align-items: center;
@@ -797,6 +798,36 @@ tr.no-entries td:last-child {
 .agents-grid > .grants > .between .icon {
   margin-block: -7px;
 }
+.manage-access {
+  display: none;
+}
+.agents-grid .claude-setup {
+  justify-self: start;
+  min-height: 44px;
+  margin-block: 4px;
+}
+.agent-instructions details {
+  border-bottom: 1px solid var(--rule);
+}
+.agent-instructions summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  color: var(--action);
+  font-weight: 600;
+  list-style: none;
+}
+.agent-instructions details[open] svg {
+  transform: rotate(180deg);
+}
+.agent-instructions p {
+  margin-bottom: 10px;
+}
+.agent-instructions a {
+  color: var(--action);
+  font-weight: 600;
+}
 .flag {
   display: inline-flex;
   align-items: center;
@@ -1242,6 +1273,12 @@ fieldset {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
   }
+  .manage-access {
+    display: inline-flex;
+  }
+  .agents-grid .claude-setup {
+    justify-self: stretch;
+  }
   .agents-grid > .guide {
     padding-right: 0;
     border-right: 0;
@@ -1403,7 +1440,7 @@ fieldset {
     flex-wrap: wrap;
   }
   .connection-link input {
-    flex: 1 1 14rem;
+    flex: 1 1 18rem;
   }
   .connection-link button {
     flex: 1 0 auto;

@@ -101,13 +101,23 @@ export function Consent({
 function ConnectionGuide() {
   const linkField = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState("");
+  const server = location.origin + "/mcp";
+  const host = location.hostname.replace(/\.$/, "");
+  const hosted =
+    location.protocol === "https:" &&
+    host.includes(".") &&
+    !/\.(localhost|local)$/.test(host) &&
+    !/^(0|10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\.[\d.]+$/.test(host);
+  const claude =
+    "https://claude.ai/customize/connectors?modal=add-custom-connector" +
+    "&connectorName=Calorie%20Tracker&connectorUrl=" + encodeURIComponent(server);
 
   async function copyLink() {
     const field = linkField.current;
     if (!field) return;
     try {
-      await navigator.clipboard.writeText(field.value);
-      setFeedback("Link copied. Paste it in your agent’s MCP settings.");
+      await navigator.clipboard.writeText(server);
+      setFeedback(hosted ? "Link copied. Paste it in your agent’s MCP settings." : "Link copied for local use.");
     } catch {
       field.focus();
       field.select();
@@ -119,36 +129,81 @@ function ConnectionGuide() {
     <section className="guide stack">
       <div className="stack tight">
         <h2>Connect an agent</h2>
-        <p className="muted">Use an agent that supports remote MCP with OAuth.</p>
+        {hosted ? (
+          <>
+            <a className="primary claude-setup" href={claude} target="_blank" rel="noopener noreferrer">
+              Set up in Claude <Icon name="arrow" />
+              <span className="sr"> (opens in a new tab)</span>
+            </a>
+            <p>
+              Review the prefilled name and URL in Claude, then add the connector and choose <strong>Connect</strong>.
+            </p>
+            <p className="small">
+              If prompted, choose <strong>OAuth</strong> and <strong>Register automatically (DCR)</strong>.
+              If sign-in clears the form, use <strong>Calorie Tracker</strong> and the URL below.
+            </p>
+          </>
+        ) : (
+          <p className="muted">
+            This address is for local testing. Open your journal at its public HTTPS address to set up
+            Claude, ChatGPT or Gemini.
+          </p>
+        )}
       </div>
       <div className="stack tight">
-        <label htmlFor="mcp-link">MCP server URL</label>
+        <h3>Manual setup</h3>
+        <label htmlFor="mcp-link">{hosted ? "MCP server URL" : "Local MCP server URL"}</label>
         <div className="row connection-link">
           <input
             id="mcp-link"
             ref={linkField}
             readOnly
-            value={location.origin + "/mcp"}
+            value={server}
             onFocus={(e) => e.currentTarget.select()}
           />
-          <button id="copy-link" className="primary" onClick={copyLink}>
+          <button id="copy-link" className="outline" onClick={copyLink}>
             <Icon name="agents" /> Copy link
           </button>
         </div>
-        {feedback && (
-          <p className="small" role="status">
-            {feedback}
-          </p>
-        )}
+        <p className="small" role="status">{feedback}</p>
+        <div className="agent-instructions">
+          <details>
+            <summary>ChatGPT <Icon name="down" /></summary>
+            <p>
+              On ChatGPT web, open{" "}
+              <a href="https://chatgpt.com/plugins" target="_blank" rel="noopener noreferrer">
+                Plugins<span className="sr"> (opens in a new tab)</span>
+              </a>, select <strong>+</strong>, then
+              {" "}<strong>Add custom MCP server</strong>. Name it Calorie Tracker, paste the URL under
+              Connection and choose OAuth. Review the warning and select <strong>Create as a plugin</strong>.
+            </p>
+            <p className="small">Access varies by plan and workspace permissions.</p>
+          </details>
+          <details>
+            <summary>Gemini <Icon name="down" /></summary>
+            <p>
+              Open{" "}
+              <a href="https://gemini.google.com/apps" target="_blank" rel="noopener noreferrer">
+                Gemini Connected Apps<span className="sr"> (opens in a new tab)</span>
+              </a> on the web. Under <strong>Custom apps</strong>, add a custom app, paste the URL and choose
+              {" "}<strong>Next</strong>.
+            </p>
+            <p className="small">
+              For US users 18+ with a personal Google Account. Use Gemini in English with History on.
+            </p>
+          </details>
+          <details>
+            <summary>Other agents <Icon name="down" /></summary>
+            <p>
+              Use an agent that supports remote MCP with OAuth. In <strong>Tools</strong> or
+              {" "}<strong>Connectors</strong>, add a custom remote MCP server and paste the URL.
+            </p>
+          </details>
+        </div>
       </div>
-      <ol className="steps">
-        <li>Choose <strong>Copy link</strong> above.</li>
-        <li>
-          In your agent’s <strong>Tools</strong> or <strong>Connectors</strong>, add a custom remote
-          MCP server and paste the URL.
-        </li>
-        <li>Sign in with the same account you use for this journal. Check the return address and approve access.</li>
-      </ol>
+      <p>
+        Sign in with the same account you use for this journal. Check the return address before you approve access.
+      </p>
       <hr className="rule" />
       <div className="stack tight">
         <h3>Log your first meal</h3>
@@ -318,7 +373,22 @@ export function Agents({
   const sorted = [...grants].sort((a, b) => Number(expired(a)) - Number(expired(b)));
   return (
     <>
-      <Heading>Agents</Heading>
+      <Heading
+        right={
+          <button
+            className="manage-access"
+            onClick={() => {
+              const heading = document.getElementById("agent-access");
+              heading?.focus();
+              heading?.scrollIntoView();
+            }}
+          >
+            Manage access <Icon name="down" />
+          </button>
+        }
+      >
+        Agents
+      </Heading>
       {error && (
         <Modal
           title="Agent access"
@@ -351,7 +421,7 @@ export function Agents({
         <ConnectionGuide />
         <section className="grants stack" aria-busy={listing}>
           <div className="between">
-            <h2>Agent access</h2>
+            <h2 id="agent-access" tabIndex={-1}>Agent access</h2>
             <button
               id="check-grants"
               className={stale ? "outline" : "icon"}

@@ -18,7 +18,7 @@ const { Review } = await vite.ssrLoadModule("/src/web/ui.tsx");
 const { Editor } = await vite.ssrLoadModule("/src/web/Editor.tsx");
 const { captureAuthorization, authorizationTicket, clearAuthorization } =
   await vite.ssrLoadModule("/src/web/Access.tsx");
-const { Consent } = await vite.ssrLoadModule("/src/web/Connections.tsx");
+const { Agents, Consent } = await vite.ssrLoadModule("/src/web/Connections.tsx");
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
 
 const zone = "America/Toronto";
@@ -203,6 +203,47 @@ test("authorization ticket is saved and removed from the fragment", () => {
   clearAuthorization();
   location.hash = "";
   assert.equal(authorizationTicket(), "");
+});
+
+function renderAgents(url) {
+  const previous = globalThis.location;
+  try {
+    globalThis.location = new URL(url);
+    return render(Agents, { db: { revokedConnections: new Set() }, zone, online: true, ticket: "" });
+  } finally {
+    globalThis.location = previous;
+  }
+}
+
+test("Claude setup and manual copy use only the current origin and the MCP path", () => {
+  for (const host of ["journal.example", "preview-42.example:8443"]) {
+    const html = renderAgents(`https://user:password@${host}/private?token=secret#authorize=ticket`);
+    const server = `https://${host}/mcp`;
+    const link = html.match(/href="(https:\/\/claude\.ai\/[^"]+)"/)?.[1].replaceAll("&amp;", "&");
+    assert.equal(
+      link,
+      "https://claude.ai/customize/connectors?modal=add-custom-connector" +
+        "&connectorName=Calorie%20Tracker&connectorUrl=" + encodeURIComponent(server),
+    );
+    assert.ok(html.includes(`value="${server}"`));
+    assert.doesNotMatch(html, /user:|password|private|secret|authorize=|ticket/);
+    assert.match(html, /Set up in Claude.*Register automatically.*sign-in clears.*Copy link/);
+    assert.match(html, /target="_blank" rel="noopener noreferrer"/);
+    assert.match(html, /ChatGPT web.*Plugins.*Add custom MCP server.*Access varies/);
+    assert.match(html, /https:\/\/gemini\.google\.com\/apps.*Custom apps.*US users 18\+.*personal Google Account/);
+  }
+});
+
+test("local and insecure addresses retain a labeled copy field without a Claude install link", () => {
+  for (const origin of [
+    "http://journal.example", "http://localhost:5173", "https://localhost", "https://dev.localhost",
+    "https://127.0.0.1:3000", "https://[::1]", "https://192.168.1.2",
+  ]) {
+    const html = renderAgents(origin);
+    assert.doesNotMatch(html, /claude\.ai|Set up in Claude/);
+    assert.match(html, /public HTTPS address.*Local MCP server URL/);
+    assert.ok(html.includes(`value="${origin}/mcp"`));
+  }
 });
 
 test("consent names the unverified agent, the destination, local expiry and only the three permitted actions", () => {
