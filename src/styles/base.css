@@ -1601,3 +1601,136 @@ fieldset {
     outline: 2px solid Highlight;
   }
 }
+
+/* Social data stays separate from the journal calendar and its interactive rows. */
+.friends-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 330px) minmax(0, 1fr);
+  align-items: start;
+}
+.friends-grid > aside {
+  padding-right: 24px;
+}
+.friend-detail {
+  border-left: 1px solid var(--rule);
+  padding-left: 24px;
+  max-width: 46rem;
+}
+.friend-detail h2 {
+  font-size: 1.25rem;
+}
+.friends .notice {
+  margin-bottom: 12px;
+}
+.friends :is(button, input, summary) {
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.friends summary {
+  padding-block: 12px;
+}
+.friends input {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+.friends button {
+  min-width: 44px;
+}
+.friend-row {
+  padding-block: 12px;
+  border-top: 1px solid var(--rule);
+}
+button.friend-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 42%) auto;
+  text-align: left;
+  color: var(--ink);
+  padding-inline: 8px;
+}
+button.friend-row[aria-current] {
+  background: var(--wash);
+}
+button.friend-row span + span {
+  text-align: right;
+  color: var(--dim);
+  font-size: 0.8125rem;
+}
+.friends small {
+  display: block;
+  font-weight: 400;
+}
+.shared-week {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+.shared-week caption {
+  font-weight: 650;
+  text-align: left;
+  margin-bottom: 10px;
+}
+.shared-week :is(th, td) {
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  padding: 10px 0;
+  font-weight: 500;
+}
+.shared-week thead th {
+  color: var(--dim);
+  font-size: 0.8125rem;
+}
+.shared-week tr > :last-child {
+  text-align: right;
+}
+.shared-week svg {
+  display: block;
+  width: 90%;
+  height: 6px;
+  fill: var(--dim);
+  stroke: none;
+  margin: auto;
+}
+.shared-week .shared-track {
+  fill: var(--rule);
+}
+@media (min-width: 47.4376em) and (max-width: 56em) {
+  nav.with-friends a {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 47.4375em) {
+  .friends-grid {
+    display: block;
+  }
+  .friends-grid.chosen > aside,
+  .friends-grid:not(.chosen) .friend-detail {
+    display: none;
+  }
+  .friends-grid > aside,
+  .friends-grid > .friend-detail {
+    border: none;
+    padding: 0;
+  }
+}
+@media (max-width: 21em) {
+  nav.with-friends {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  nav.with-friends a {
+    min-height: 44px;
+    flex-direction: row;
+  }
+  nav.with-friends a:last-child {
+    grid-column: 1 / -1;
+  }
+  html:has(nav.with-friends) {
+    scroll-padding-bottom: calc(154px + env(safe-area-inset-bottom));
+  }
+  body:has(nav.with-friends) main.wrap {
+    padding-bottom: calc(166px + env(safe-area-inset-bottom));
+  }
+}

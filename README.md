@@ -36,3 +36,12 @@ Configure the server variables in [`.env.example`](.env.example), including gate
 Set `APP_ORIGIN` to the public HTTPS origin without a trailing slash. Register `<APP_ORIGIN>/api/callback` with your OpenID Connect provider. For Google, use `OIDC_CLIENT_AUTH=client_secret_post`.
 
 On a fresh tracker database, apply the SQL files in [migrations](migrations/) once in numeric order for ongoing agent access and daily goals. Build with `npm run build` and serve `public/` using the routes in [vercel.json](vercel.json).
+
+## Optional Friends
+
+Friends is off by default. The browser tab and API require a signed-in session, a completed tracker profile and an explicit server setting. The in-memory demo leaves it off.
+
+- Apply migrations in order on a disposable tracker database first. Verify forced row security and no initial shares. The gateway must permit parameterized database queries for this app. Its tracker default rejects them. Review that permission separately because the login also has journal privileges. Keep the app key on the server and never proxy caller-provided SQL.
+- Set `FRIENDS_MODE=on` only for an approved rollout. Both people must have access. The server uses the existing browser ID token and app credentials. No server key or extra Google permissions are needed.
+- For rollback, set `FRIENDS_MODE=revoke` to deny shared reads and new permissions while leaving the list, stop, remove, block, cancel and withdraw available. If storage prevents a block, the app attempts removal and reports the missing block separately. If revocation cannot be confirmed, keep reads disabled. Set `FRIENDS_MODE=off` to hide the tab and close the entire API.
+- If publication interferes with journal saves, disable reads first. A reviewed additive maintenance migration can replace `api.friend_maintenance()` with a constant false. Before resuming, verify existing grants and rebuild projections or revoke all uncertain shares and require fresh consent. Keep closures and blocks intact. Never restore an older journal to undo a sharing change.

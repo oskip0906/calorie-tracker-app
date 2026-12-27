@@ -6,6 +6,7 @@ const value = z
   .regex(/^[\x21-\x7e]+$/);
 const environment = z.object({
   APP_ORIGIN: value,
+  FRIENDS_MODE: z.enum(["off", "revoke", "on"]).optional(),
   OIDC_ISSUER: value,
   OIDC_CLIENT_ID: value,
   OIDC_CLIENT_SECRET: value.or(z.literal("")).optional(),

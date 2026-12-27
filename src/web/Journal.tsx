@@ -13,9 +13,16 @@ import { nextDayCheck, readPage, today } from "./history.js";
 import { pollInterval } from "./journalReads.js";
 
 const Editor = lazy(() => import("./Editor.js").then(({ Editor }) => ({ default: Editor })));
-const views = { journal: "Journal", history: "History", agents: "Agents", settings: "Settings" };
+const Friends = lazy(() => import("./Friends.js"));
+const views = {
+  journal: "Journal",
+  history: "History",
+  friends: "Friends",
+  agents: "Agents",
+  settings: "Settings",
+};
 type View = keyof typeof views;
-type Route = { view: View; day: string; ticket: string };
+type Route = { view: View; day: string; ticket: string; friend?: string | undefined };
 type Position = { expanded: string[]; pages: number; scroll: number; target: string };
 type Outcome = { text: string; moved?: string; warning?: boolean };
 type LoadOptions = {
@@ -25,11 +32,16 @@ type LoadOptions = {
   after?: string;
 };
 
-function initial(zone: string): Route {
+function initial(zone: string, db: Client): Route {
   const ticket = authorizationTicket();
   const hash = location.hash.slice(1).toLowerCase();
   const view = ticket ? "agents" : Object.hasOwn(views, hash) ? (hash as View) : "journal";
-  return { view, day: history.state?.day ?? today(zone), ticket };
+  return {
+    view: view === "friends" && !db.friendsMode ? "journal" : view,
+    day: history.state?.day ?? today(zone),
+    ticket,
+    friend: view === "friends" ? history.state?.friend : undefined,
+  };
 }
 
 type JournalProps = {
@@ -43,7 +55,7 @@ type JournalProps = {
 
 export function Journal({ db, initialZone, online, navigation, theme, setTheme }: JournalProps) {
   const [zone, setZone] = useState(initialZone);
-  const [route, setRoute] = useState(() => initial(zone));
+  const [route, setRoute] = useState(() => initial(zone, db));
   const { day, view, ticket } = route;
   const week = view === "history";
   const reading = week || view === "journal";
@@ -171,7 +183,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         scroll: window.scrollY,
         target: document.activeElement?.id ?? "",
       });
-      history.replaceState({ day, position: index }, "");
+      history.replaceState({ ...history.state, day, position: index }, "");
       history.pushState({ day: next.day, position: index + 1 }, "", "#" + next.view);
     }
     request.current++;
@@ -193,14 +205,15 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   }
   function go(next: View, date = day) {
     if (next === view && date === day) {
-      focus("heading");
+      if (next === "friends" && route.friend) history.back();
+      else focus("heading");
       return;
     }
     navigate({ view: next, day: date, ticket: "" });
   }
   useEffect(() => {
     const pop = () => {
-      if (!editor) navigate(initial(zone), true);
+      if (!editor) navigate(initial(zone, db), true);
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
@@ -340,27 +353,49 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   return (
     <>
       {createPortal(
-        <nav aria-label="Main">
-          {(Object.keys(views) as View[]).map((v) => (
-            <a
-              key={v}
-              id={"nav-" + v}
-              href={"#" + v}
-              aria-current={view === v ? "page" : undefined}
-              onClick={(e) => {
-                e.preventDefault();
-                go(v);
-              }}
-            >
-              <Icon name={v} />
-              {views[v]}
-            </a>
-          ))}
+        <nav aria-label="Main" className={db.friendsMode ? "with-friends" : undefined}>
+          {(Object.keys(views) as View[])
+            .filter((v) => v !== "friends" || db.friendsMode)
+            .map((v) => (
+              <a
+                key={v}
+                id={"nav-" + v}
+                href={"#" + v}
+                aria-current={view === v ? "page" : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  go(v);
+                }}
+              >
+                <Icon name={v} />
+                {views[v]}
+              </a>
+            ))}
         </nav>,
         navigation,
       )}
       {!reading && offline}
-      {view === "agents" ? (
+      {view === "friends" ? (
+        <Suspense fallback={<p role="status">Loading friends…</p>}>
+          <Friends
+            db={db}
+            online={online}
+            selected={route.friend}
+            select={(friend) => {
+              const state = {
+                day,
+                position: (history.state?.position ?? 0) + (route.friend ? 0 : 1),
+                friend,
+              };
+              if (route.friend) history.replaceState(state, "", "#friends");
+              else history.pushState(state, "", "#friends");
+              setRoute({ ...route, friend });
+              window.scrollTo(0, 0);
+              focus("friend-detail");
+            }}
+          />
+        </Suspense>
+      ) : view === "agents" ? (
         <Agents key={ticket} db={db} zone={zone} online={online} ticket={ticket} />
       ) : view === "settings" ? (
         <Settings
