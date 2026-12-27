@@ -1,0 +1,12 @@
+{
+  // TeddyUI ships extensionless imports and is written for plain `strict`.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["src/web", "src/components"],
+  "exclude": []
+}

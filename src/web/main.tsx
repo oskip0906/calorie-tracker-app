@@ -1,22 +1,37 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CSPProvider } from "@base-ui/react/csp-provider";
+import { Toaster } from "@/components/teddyui/toast";
+import { TooltipProvider } from "@/components/teddyui/tooltip";
+import { Access, type AccessState } from "./Access.js";
 import { createClient, getSession } from "./api.js";
-import { Icon } from "./Icon.js";
-import { Notice } from "./ui.js";
-import { Start, captureAuthorization, type Access } from "./Access.js";
-import { Journal } from "./Journal.js";
 import { useAppearance } from "./appearance.js";
-import tomato from "./favicon.svg?no-inline";
-import "../styles/base.css";
+import { captureAuthorization } from "./authorization.js";
+import { Journal } from "./Journal.js";
+import { Shell } from "./Shell.js";
+import { Notice } from "./ui.js";
+import "../styles/app.css";
 
 captureAuthorization();
 
-function App() {
-  const [access, setAccess] = useState<Access>("loading");
-  const [navigation, setNavigation] = useState<HTMLDivElement | null>(null);
-  const { theme, setTheme, dark } = useAppearance();
-  const switchTheme = dark ? "Switch to light theme" : "Switch to dark theme";
+function useOnline() {
   const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const network = () => setOnline(navigator.onLine);
+    window.addEventListener("online", network);
+    window.addEventListener("offline", network);
+    return () => {
+      window.removeEventListener("online", network);
+      window.removeEventListener("offline", network);
+    };
+  }, []);
+  return online;
+}
+
+// Owns the login. Every check gets a new generation, so a late reply from an
+// earlier login can never restore it.
+function useAccess() {
+  const [access, setAccess] = useState<AccessState>("loading");
   const generation = useRef(0);
   const active = useRef<(() => void) | null>(null);
   const expiry = useRef<number | undefined>(undefined);
@@ -37,10 +52,7 @@ function App() {
     try {
       const session = await getSession();
       if (version !== generation.current) return;
-      if (!session) {
-        setAccess("login");
-        return;
-      }
+      if (!session) return setAccess("login");
       const db = createClient(
         session,
         () => version === generation.current,
@@ -90,84 +102,51 @@ function App() {
     const storage = (event: StorageEvent) => {
       if (event.key === "calorie-logout" && event.newValue && active.current) invalidate(false);
     };
-    const network = () => setOnline(navigator.onLine);
     function verify() {
       if (!document.hidden && navigator.onLine) active.current?.();
     }
+    const wake = ["online", "focus", "pageshow"];
     window.addEventListener("storage", storage);
-    window.addEventListener("online", network);
-    window.addEventListener("online", verify);
-    window.addEventListener("focus", verify);
-    window.addEventListener("offline", network);
-    window.addEventListener("pageshow", verify);
+    for (const event of wake) window.addEventListener(event, verify);
     document.addEventListener("visibilitychange", verify);
     return () => {
       generation.current++;
       active.current = null;
       clearTimeout(expiry.current);
       window.removeEventListener("storage", storage);
-      window.removeEventListener("online", network);
-      window.removeEventListener("online", verify);
-      window.removeEventListener("focus", verify);
-      window.removeEventListener("offline", network);
-      window.removeEventListener("pageshow", verify);
+      for (const event of wake) window.removeEventListener(event, verify);
       document.removeEventListener("visibilitychange", verify);
     };
   }, [check, invalidate]);
 
+  return { access, check };
+}
+
+function App() {
+  const appearance = useAppearance();
+  const online = useOnline();
+  const { access, check } = useAccess();
+  if (typeof access === "object" && access.zone)
+    return <Journal db={access.db} initialZone={access.zone} online={online} appearance={appearance} />;
   return (
-    <>
-      <a
-        href="#app"
-        className="skip"
-        onClick={(e) => {
-          e.preventDefault();
-          document.getElementById("app")?.focus();
-        }}
-      >
-        Skip to content
-      </a>
-      <header>
-        <div className="wrap">
-          <span className="brand">
-            <img src={tomato} width="22" height="22" alt="" />
-            Calorie Tracker
-          </span>
-          <div id="navigation" ref={setNavigation} />
-          <button
-            className="icon theme-toggle"
-            aria-label={switchTheme}
-            title={switchTheme}
-            onClick={() => setTheme(dark ? "light" : "dark")}
-          >
-            <Icon name={dark ? "noon" : "night"} />
-          </button>
-        </div>
-      </header>
-      <main className="wrap" id="app" tabIndex={-1}>
-        {typeof access === "object" && access.zone && navigation ? (
-          <Journal
-            db={access.db}
-            initialZone={access.zone}
-            online={online}
-            navigation={navigation}
-            theme={theme}
-            setTheme={setTheme}
-          />
-        ) : (
-          <>
-            {!online && <Notice kind="warn">You’re offline. Reconnect to continue.</Notice>}
-            <Start
-              key={typeof access === "string" ? access : access.denied ? "denied" : "zone"}
-              access={access}
-              online={online}
-              refresh={check}
-            />
-          </>
-        )}
-      </main>
-    </>
+    <Shell appearance={appearance}>
+      {!online && <Notice kind="warning">You’re offline. Reconnect to continue.</Notice>}
+      <Access
+        key={typeof access === "string" ? access : access.denied ? "denied" : "zone"}
+        access={access}
+        online={online}
+        refresh={check}
+      />
+    </Shell>
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  // The page's CSP refuses the style elements some popups would add.
+  <CSPProvider disableStyleElements>
+    <TooltipProvider>
+      <App />
+      <Toaster />
+    </TooltipProvider>
+  </CSPProvider>,
+);
