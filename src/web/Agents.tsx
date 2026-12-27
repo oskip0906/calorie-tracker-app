@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@/components/teddyui/badge";
-import { Button } from "@/components/teddyui/button";
+import { Button, ButtonLink } from "@/components/teddyui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/teddyui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -9,12 +10,12 @@ import {
   DialogTitle,
 } from "@/components/teddyui/dialog";
 import { Empty, EmptyMedia, EmptyTitle } from "@/components/teddyui/empty";
-import { Field, FieldDescription, FieldLabel } from "@/components/teddyui/field";
+import { Field, FieldLabel } from "@/components/teddyui/field";
 import { Icon } from "@/components/teddyui/icon";
 import { Input } from "@/components/teddyui/input";
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/teddyui/item";
 import { Skeleton } from "@/components/teddyui/skeleton";
-import { Code, Heading, Text } from "@/components/teddyui/text";
+import { Code, Heading, Link, Text } from "@/components/teddyui/text";
 import { toast } from "@/components/teddyui/toast";
 import { clearAuthorization } from "./authorization.js";
 import { limitAdvice, stamp } from "./format.js";
@@ -125,16 +126,48 @@ function Consent(props: ConsentProps) {
   );
 }
 
+function External({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <Link href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+      <span className="teddy-sr-only"> (opens in a new tab)</span>
+    </Link>
+  );
+}
+
+function Guide({ agent, children }: { agent: string; children: ReactNode }) {
+  return (
+    <Collapsible className="agent-guide">
+      <CollapsibleTrigger render={<Button variant="ghost" />}>
+        {agent}
+        <Icon name="chevron-down" className="teddy-chevron" />
+      </CollapsibleTrigger>
+      <CollapsibleContent keepMounted>{children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 function ConnectionGuide() {
   const link = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState("");
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  const server = location.origin + "/mcp";
+  const host = location.hostname.replace(/\.$/, "");
+  // Hosted assistants can only reach a public HTTPS address.
+  const hosted =
+    location.protocol === "https:" &&
+    host.includes(".") &&
+    !/\.(localhost|local)$/.test(host) &&
+    !/^(0|10|127|169\.254|172\.(1[6-9]|2\d|3[01])|192\.168)\.[\d.]+$/.test(host);
+  const claude =
+    "https://claude.ai/customize/connectors?modal=add-custom-connector" +
+    "&connectorName=Calorie%20Tracker&connectorUrl=" +
+    encodeURIComponent(server);
 
   async function copy() {
     const field = link.current;
     if (!field) return;
     try {
-      await navigator.clipboard.writeText(field.value);
+      await navigator.clipboard.writeText(server);
       setFeedback("Link copied.");
     } catch {
       field.focus();
@@ -148,34 +181,73 @@ function ConnectionGuide() {
       <Heading level={2} size={4} id="guide">
         Connect an agent
       </Heading>
-      <Text className="quiet">
-        Add this as a remote MCP server with OAuth in your chat assistant, then sign in to approve it.
-      </Text>
+      {hosted ? (
+        <>
+          <ButtonLink className="claude-setup" href={claude} target="_blank" rel="noopener noreferrer">
+            Set up in Claude
+            <Icon name="external" />
+            <span className="teddy-sr-only"> (opens in a new tab)</span>
+          </ButtonLink>
+          <p className="quiet small">
+            Add the prefilled connector, then choose <strong>Connect</strong>. If asked, choose <strong>OAuth</strong>{" "}
+            and <strong>Register automatically (DCR)</strong>. If sign-in clears the form, name it Calorie Tracker and
+            use the URL below.
+          </p>
+        </>
+      ) : (
+        <Text className="quiet">
+          This address is for local testing. Open your journal at its public HTTPS address to set up Claude, ChatGPT or
+          Gemini.
+        </Text>
+      )}
       <Field>
-        <FieldLabel>MCP server URL</FieldLabel>
+        <FieldLabel>{hosted ? "MCP server URL" : "Local MCP server URL"}</FieldLabel>
         <div className="copy-row">
           <Input
             id="mcp-link"
             ref={link}
             readOnly
             className="mono"
-            value={location.origin + "/mcp"}
+            value={server}
             onFocus={(event) => event.currentTarget.select()}
           />
-          <Button id="copy-link" onClick={() => void copy()}>
+          <Button id="copy-link" variant="outline" onClick={() => void copy()}>
             <Icon name="copy" />
             Copy link
           </Button>
         </div>
-        {local && (
-          <FieldDescription>
-            This is a local address. Only agents running on this computer can reach it.
-          </FieldDescription>
-        )}
       </Field>
       <p className="quiet small" role="status">
         {feedback}
       </p>
+      <div>
+        <Guide agent="ChatGPT">
+          <p>
+            On ChatGPT web, open <External href="https://chatgpt.com/plugins">Plugins</External>, select{" "}
+            <strong>+</strong>, then <strong>Add custom MCP server</strong>. Name it Calorie Tracker, paste the URL
+            under Connection and choose OAuth. Review the warning and select <strong>Create as a plugin</strong>.
+          </p>
+          <p className="quiet small">Access varies by plan and workspace permissions.</p>
+        </Guide>
+        <Guide agent="Gemini">
+          <p>
+            Open <External href="https://gemini.google.com/apps">Gemini Connected Apps</External> on the web. Under{" "}
+            <strong>Custom apps</strong>, add a custom app, paste the URL and choose <strong>Next</strong>.
+          </p>
+          <p className="quiet small">
+            For US users 18+ with a personal Google Account. Use Gemini in English with History on.
+          </p>
+        </Guide>
+        <Guide agent="Other agents">
+          <p>
+            Use an agent that supports remote MCP with OAuth. In <strong>Tools</strong> or <strong>Connectors</strong>,
+            add a custom remote MCP server and paste the URL.
+          </p>
+        </Guide>
+      </div>
+      <Text>
+        Sign in with the same account you use for this journal. Check the return address before you approve access.
+      </Text>
       <strong>Approved agents</strong>
       <ul className="bullets">
         <li>Read your food history and daily goal</li>

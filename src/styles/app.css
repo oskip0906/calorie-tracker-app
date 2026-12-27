@@ -463,6 +463,21 @@ ul {
 .guide {
   align-content: start;
 }
+.claude-setup {
+  justify-self: start;
+}
+.agent-guide {
+  border-bottom: 1px solid var(--border);
+
+  > .teddy-button {
+    justify-content: space-between;
+    width: 100%;
+    padding-inline: 0;
+  }
+  p {
+    padding-bottom: 12px;
+  }
+}
 .consent-agent {
   display: grid;
   justify-items: start;
