@@ -30,7 +30,7 @@ async function openJournal(t, source = "", prepare) {
 }
 
 const ready = "document.querySelector('#daily-goal:enabled')";
-const table = "document.querySelector('table')";
+const table = "document.querySelector('.week-days')";
 const go = (run, view) => run(`document.querySelector('#nav-${view}').click()`);
 
 test("revisiting the day and week reuses recent reads and keeps the original poll deadline", async (t) => {
@@ -81,9 +81,9 @@ const holdGoal = `
 `;
 
 for (const [state, kcal, expected] of [
-  ["set", 2200, "2,100 kcal remaining"],
+  ["set", 2200, "2,100 kcal left"],
   ["unset", null, "Set daily goal"],
-  ["half used", 200, "100 kcal remaining"],
+  ["half used", 200, "100 kcal left"],
 ]) {
   test(`mobile meal controls stay usable and stationary while the goal loads (${state})`, async (t) => {
     const { run, until } = await openJournal(t, holdGoal, async (page, db) => {
@@ -99,7 +99,7 @@ for (const [state, kcal, expected] of [
       });
     });
     const positions = () =>
-      run(`["#add:enabled", ".food-time time", ".menu-trigger:enabled"]
+      run(`["#add:enabled", ".entry-time", ".entry-menu:enabled"]
         .map(selector => document.querySelector(selector).getBoundingClientRect().top)`);
     await until("window.release && document.querySelector('#add:enabled')");
     assert.equal(await run("document.body.innerText.includes('Goal unavailable')"), false);
@@ -107,7 +107,7 @@ for (const [state, kcal, expected] of [
     assert.ok(before[0] > 0 && before[0] < 812);
     await run("window.release()");
     await until(ready);
-    assert.ok(await run(`document.querySelector('.goal').innerText.includes('${expected}')`));
+    assert.ok(await run(`document.querySelector('.summary').innerText.includes('${expected}')`));
     assert.deepEqual(await positions(), before);
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
   });
@@ -141,7 +141,7 @@ test("manual refresh supersedes a slow foreground check, including on the next v
     },
   });
   const fresh =
-    "document.body.innerText.includes('Late lunch') && document.body.innerText.includes('200 kcal remaining')";
+    "document.body.innerText.includes('Late lunch') && document.body.innerText.includes('200 kcal left')";
   await run(`document.querySelector('[aria-label="Refresh journal"]').click()`);
   await until(fresh);
   await run("held.forEach(resolve => resolve())");

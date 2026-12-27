@@ -6,21 +6,24 @@ import { createServer } from "vite";
 
 // Use the project's TSX pipeline without a listener, file watcher or browser dependency.
 const vite = await createServer({
-  configFile: false,
   server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 });
 after(() => vite.close());
-const { DailyEstimates, MealList, WeekSummary, DateToolbar } = await vite.ssrLoadModule("/src/web/Meals.tsx");
-const { DaySummary } = await vite.ssrLoadModule("/src/web/DailyGoal.tsx");
+const { DayLog, Recent } = await vite.ssrLoadModule("/src/web/DayLog.tsx");
+const { WeekChart, WeekDays, WeekSummary } = await vite.ssrLoadModule("/src/web/WeekLog.tsx");
+const { DateNav, DateTitle } = await vite.ssrLoadModule("/src/web/DateNav.tsx");
+const { DaySummary } = await vite.ssrLoadModule("/src/web/Goal.tsx");
+const { toCsv } = await vite.ssrLoadModule("/src/web/exportWeek.ts");
+const { recentEntries, recentFoods } = await vite.ssrLoadModule("/src/web/foods.ts");
 const { daySummary, weekSummary } = await vite.ssrLoadModule("/src/web/progress.ts");
-const { inspect, makeDraft, occurrences, parseTime, prepare, unfinished } = await vite.ssrLoadModule("/src/web/draft.ts");
+const { inspect, makeDraft, occurrences, parseTime, prepare, repeatDraft, unfinished } = await vite.ssrLoadModule("/src/web/draft.ts");
 const { readPage, shift } = await vite.ssrLoadModule("/src/web/history.ts");
 const { Review } = await vite.ssrLoadModule("/src/web/ui.tsx");
-const { FoodForm, FoodDelete } = await vite.ssrLoadModule("/src/web/FoodForm.tsx");
+const { FoodForm } = await vite.ssrLoadModule("/src/web/FoodForm.tsx");
 const { captureAuthorization, authorizationTicket, clearAuthorization } =
-  await vite.ssrLoadModule("/src/web/Access.tsx");
-const { Consent } = await vite.ssrLoadModule("/src/web/Connections.tsx");
+  await vite.ssrLoadModule("/src/web/authorization.ts");
+const { ConsentActions, ConsentDetails } = await vite.ssrLoadModule("/src/web/Agents.tsx");
 const render = (component, props) => renderToStaticMarkup(createElement(component, props));
 
 const zone = "America/Toronto";
@@ -57,36 +60,31 @@ const period = {
   days: [{ day, count: 3, total_kcal: 205.5 }],
 };
 
-test("the day uses full totals, renders flat single foods and expandable multi-item entries without inline styles", () => {
+test("the day uses full totals, renders flat single foods and expandable multi-item entries", () => {
   const summary = render(DaySummary, { total: 205.5, count: 3, goal: { kcal: null, version: null } });
   assert.match(summary, /aria-label="Daily total"/);
   assert.match(summary, />206<\/strong>/);
   assert.match(summary, /3 entries/);
-  const meals = render(MealList, {
+  const props = {
     data: period,
     expanded: ["a"],
     disabled: false,
-    editingId: null,
-    deletingId: null,
-    adding: false,
-    onStartAdd: () => {},
-    onEdit: () => {},
-    onDelete: () => {},
-    renderEdit: () => null,
-    renderDelete: () => null,
-    renderAdd: () => null,
-    toggle: () => {},
-    more: () => {},
-  });
-  assert.match(meals, /id="add"/);
-  assert.match(meals, /Add food/);
+    adding: null,
+    editing: null,
+    toggle() {},
+    add() {},
+    more() {},
+    edit() {},
+    repeat() {},
+    remove() {},
+  };
+  const meals = render(DayLog, props);
   assert.match(meals, /aria-expanded="true"/);
   assert.match(meals, /About 101 kilocalories/);
   assert.match(meals, /aria-label="Actions for Toast &amp; jam"/);
   assert.match(meals, /aria-label="Actions for Banana"/);
   assert.match(meals, /&lt;b&gt;note&lt;\/b&gt;/);
   assert.match(meals, /Load more · 2 of 3/);
-  assert.doesNotMatch(meals, /<img| style=/);
   const empty = {
     ...period,
     meals: [],
@@ -95,23 +93,8 @@ test("the day uses full totals, renders flat single foods and expandable multi-i
     has_more: false,
   };
   assert.match(
-    render(MealList, {
-      data: empty,
-      expanded: [],
-      disabled: false,
-      editingId: null,
-      deletingId: null,
-      adding: false,
-      onStartAdd: () => {},
-      onEdit: () => {},
-      onDelete: () => {},
-      renderEdit: () => null,
-      renderDelete: () => null,
-      renderAdd: () => null,
-      toggle: () => {},
-      more: () => {},
-    }),
-    /No entries for this day\./,
+    render(DayLog, { ...props, data: empty }),
+    /No entries for this day.*Add food/,
   );
 });
 
@@ -132,18 +115,18 @@ test("the daily summary derives its total, difference and bar from the same figu
 
   const view = (total, kcal, count = 4) => render(DaySummary, { total, count, goal: { kcal, version: "v" } });
   const below = view(1463, 2100);
-  assert.match(below, /4 entries.*2,100<\/b> kcal target.*637 kcal remaining/);
+  assert.match(below, /637<\/strong> kcal left.*4 entries.*Goal <strong>2,100/);
   assert.match(below, /aria-valuetext="1,463 of 2,100 kcal logged, 70%"/);
-  assert.match(below, /<progress[^>]*max="2100"[^>]*value="1463"/);
-  assert.match(view(2300, 2100), /200 kcal over target.*value="2100"/);
-  assert.match(view(2100, 2100), /0 kcal remaining.*value="2100"/);
-  assert.match(view(0, 2100, 1), />0<\/strong>.*1 entry.*2,100 kcal remaining.*value="0"/);
+  assert.match(below, /aria-valuemax="2100"[^>]*aria-valuenow="1463"[^>]*role="meter"/);
+  assert.match(view(2300, 2100), /200<\/strong> kcal over goal.*aria-valuenow="2100"/);
+  assert.match(view(2100, 2100), />0<\/strong> kcal left.*aria-valuenow="2100"/);
+  assert.match(view(0, 2100, 1), />0<\/strong>.*2,100<\/strong> kcal left.*aria-valuenow="0".*1 entry/);
   const unset = view(1463, null);
   assert.match(unset, /Set daily goal/);
-  assert.doesNotMatch(unset, /<progress|%|NaN/);
+  assert.doesNotMatch(unset, /role="meter"|%|NaN/);
   const unlogged = view(null, 2100, 0);
   assert.match(unlogged, /aria-valuetext="Not logged"/);
-  assert.doesNotMatch(unlogged, />0<|remaining|entries/);
+  assert.doesNotMatch(unlogged, />0<|kcal left|entries/);
   assert.match(render(DaySummary, { total: 5, count: 1, goal: null }), /Goal unavailable.*Retry/);
 });
 
@@ -179,7 +162,7 @@ test("the form separates unfinished fields from wrong ones and reads 24-hour tim
     assert.equal(parseTime(text), time);
 });
 
-test("one captioned week table distinguishes zero from missing and scales even sub-kcal days", () => {
+test("the week distinguishes zero from missing and marks the goal", () => {
   const end = "2027-01-02";
   const totals = [null, 0, 0.25, 0.5, null, null, null];
   const data = {
@@ -191,20 +174,24 @@ test("one captioned week table distinguishes zero from missing and scales even s
     })),
     total_kcal: 0.75,
   };
-  const html = render(DailyEstimates, { data });
-  assert.match(html, /<caption class="sr">Daily estimates<\/caption>/);
-  assert.equal(html.match(/scope="row"/g).length, 7);
-  assert.match(html, /aria-label="Open Sun, Dec 27, 2026"/);
-  assert.equal(html.match(/<td class="col-kcal">Not logged<\/td>/g).length, 4);
-  assert.match(html, /<td class="col-count">1<span class="narrow"> entry<\/span><\/td><td class="track" aria-hidden="true"><\/td><td class="col-kcal">0<\/td>/);
-  assert.match(html, /<rect width="50%"/);
-  assert.match(html, /<rect width="100%"/);
-  assert.doesNotMatch(html, / style=/);
-  assert.match(html, /Bars share one scale, from 0 to 1 kcal/);
-  const week = render(WeekSummary, { data });
-  assert.match(week, /Average per logged day.*Period total.*3 entries.*Days logged.*3\/7/);
-  const toolbar = render(DateToolbar, { day: end, current: end, week: true });
-  assert.match(toolbar, /Dec 27, 2026 – Jan 2, 2027.*Previous week.*Choose end date.*Next week/);
+  const html = render(WeekDays, { data, goal: null, current: end });
+  assert.equal(html.match(/role="listitem"/g).length, 7);
+  assert.match(html, /id="day-2026-12-27"/);
+  assert.equal(html.match(/Not logged/g).length, 4);
+  assert.match(html, />0 kcal<.*>&lt;1 kcal<.*>1 kcal</);
+  assert.doesNotMatch(html, /under|over/);
+  data.days[1].total_kcal = 2100;
+  data.days[2].total_kcal = 2300;
+  assert.match(render(WeekDays, { data, goal: 2100, current: end }), /At goal.*200 over.*2,099 under/);
+  const chart = render(WeekChart, { data, goal: 2100, current: end });
+  assert.match(chart, /aria-valuetext="Sat, Jan 2: Not logged"/);
+  assert.match(chart, /Goal 2,100/);
+  assert.equal(chart.match(/class="teddy-bar"/g).length, 3);
+  const week = render(WeekSummary, { data, goal: null });
+  assert.match(week, /Average per logged day.*Total.*3 entries.*Days logged.*3\/7/);
+  assert.match(render(WeekSummary, { data, goal: 2100 }), /Within goal.*2\/3/);
+  assert.match(render(DateTitle, { day: end, current: end, week: true }), /Dec 27, 2026 – Jan 2, 2027/);
+  assert.match(render(DateNav, { day: end, current: end, week: true }), /Previous week.*Choose end date.*Next week/);
   assert.equal(shift(day, -7), "2026-10-25");
   assert.equal(shift("2026-03-08", 1), "2026-03-09");
 });
@@ -280,19 +267,56 @@ test("the inline food form validates Unicode length and decimal input at the fir
 
   const addHtml = render(FoodForm, { entry: null, zone, date: day, online: true });
   assert.match(addHtml, /id="food0"/);
-  assert.match(addHtml, /id="portion0"/);
-  assert.match(addHtml, /id="kcal0"/);
+  assert.match(addHtml, /aria-label="Portion"/);
+  assert.match(addHtml, /aria-label="Calories \(kcal\)"/);
   assert.match(addHtml, /type="submit"[^>]*disabled=""[^>]*>Save entry</);
-  assert.doesNotMatch(addHtml, /id="label"/);
+  assert.doesNotMatch(addHtml, /Entry name/);
 
   const groupedHtml = render(FoodForm, { entry, zone, date: day, online: true });
   assert.match(groupedHtml, /aria-label="Calories \(kcal\) for food 2"/);
   assert.match(groupedHtml, /aria-label="Remove food 1"/);
   assert.match(groupedHtml, /type="submit"[^>]*>Save entry</);
+});
 
-  const deletion = render(FoodDelete, { entry, zone, online: true });
-  assert.match(deletion, /Delete “Toast &amp; jam”\?.*Cancel.*type="button"[^>]*disabled="">Delete/);
-  assert.doesNotMatch(deletion, /type="submit"/);
+test("logging a food again copies it into a new draft without its time or ID", () => {
+  const draft = repeatDraft(entry, "2026-11-05", zone);
+  assert.equal(draft.day, "2026-11-05");
+  draft.time = "12:00";
+  const meal = prepare(draft, occurrences(draft, null, zone));
+  assert.deepEqual(meal.items, entry.items);
+  assert.equal(meal.label, entry.label);
+  assert.equal(meal.occurred_at, "2026-11-05T12:00:00-05:00");
+  const html = render(FoodForm, { entry: null, repeat: singleEntry, zone, date: day, online: true });
+  assert.match(html, /value="Banana"/);
+  assert.match(html, /type="submit"(?![^>]*disabled)[^>]*>Save entry</);
+});
+
+test("recent foods keep the latest version of each name", () => {
+  const older = { ...singleEntry, id: "old", items: [{ food: "banana", portion: "1 large", kcal: 130 }] };
+  const list = [singleEntry, entry, older];
+  assert.deepEqual(recentEntries(list).map((e) => e.id), ["s", "a"]);
+  assert.deepEqual(recentFoods(list).map((f) => [f.food, f.kcal]), [["Banana", 105], ["Toast", 90.125], ["Jam", 10.375]]);
+  assert.match(render(Recent, { entries: [singleEntry], disabled: false }), /Log Banana again, 105 kcal/);
+  assert.equal(render(Recent, { entries: [], disabled: false }), "");
+});
+
+test("the CSV lists one row per food, oldest first, and never runs entry text as a formula", () => {
+  const risky = {
+    ...singleEntry,
+    label: "=1+1",
+    notes: "two\nlines",
+    items: [{ food: 'Soup, "hot"', portion: "@cup", kcal: 12.5 }],
+  };
+  assert.equal(
+    toCsv({ meals: [risky, entry], timezone: zone }),
+    [
+      "Date,Time,Time zone,Entry,Food,Portion,kcal,Notes",
+      `2026-11-01,01:30,${zone},Toast & jam,Toast,1 slice,90.125,Test <b>note</b>`,
+      `2026-11-01,01:30,${zone},Toast & jam,Jam,1 tsp,10.375,Test <b>note</b>`,
+      `2026-11-01,09:15,${zone},'=1+1,"Soup, ""hot""",'@cup,12.5,"two\nlines"`,
+      "",
+    ].join("\r\n"),
+  );
 });
 
 test("authorization ticket is saved and removed from the fragment", () => {
@@ -338,6 +362,10 @@ test("consent names the unverified agent, the destination, local expiry and only
     redirect_uri: "https://agent.example/callback?x=1&y=2",
     expires_at: "2026-11-01T06:30:00Z",
   };
+  const Consent = (props) => [
+    createElement(ConsentDetails, { ...props, key: 1 }),
+    createElement(ConsentActions, { ...props, key: 2 }),
+  ];
   const expiry = Date.parse(pending.expires_at);
   const props = { pending, zone, now: expiry - 1, online: true, busy: "" };
   const consent = render(Consent, props);
@@ -354,7 +382,7 @@ test("consent names the unverified agent, the destination, local expiry and only
       "Check whether a meal was saved",
     ],
   );
-  assert.match(consent, /disabled="">Cancel request.*disabled="">Allow for 24 hours/);
+  assert.match(consent, /disabled=""[^>]*>Cancel request.*disabled=""[^>]*>Allow for 24 hours/);
   assert.match(render(Consent, { ...props, busy: "cancel" }), /Canceling….*Allow for 24 hours/);
   assert.match(render(Consent, { ...props, busy: "approve" }), /Cancel request.*Connecting…/);
   assert.doesNotMatch(consent, /type="submit"|Request expired|Reconnect to respond/);

@@ -1,34 +1,41 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import type { Entry, Period } from "../shared/meal.js";
+import { Button } from "@/components/teddyui/button";
+import { Icon } from "@/components/teddyui/icon";
+import { Kbd } from "@/components/teddyui/kbd";
+import { Skeleton } from "@/components/teddyui/skeleton";
+import { toast } from "@/components/teddyui/toast";
 import type { Goal } from "../shared/goal.js";
-import { DaySummary, GoalEditor } from "./DailyGoal.js";
-import type { Theme } from "./appearance.js";
-import { authorizationTicket } from "./Access.js";
-import { Agents, Settings } from "./Connections.js";
-import { FoodDelete, FoodForm, type DraftGuard } from "./FoodForm.js";
-import { Icon } from "./Icon.js";
-import { AddButton, DailyEstimates, DateToolbar, MealList, WeekSummary } from "./Meals.js";
-import { focus, Notice, pretty, stamp, type Client } from "./ui.js";
-import { mealCount, nextDayCheck, readPage, today } from "./history.js";
+import type { Entry, Period } from "../shared/meal.js";
+import { Agents } from "./Agents.js";
+import { authorizationTicket } from "./authorization.js";
+import { canStep, DateNav, dateNote, DateTitle } from "./DateNav.js";
+import { DayLog, Recent } from "./DayLog.js";
+import { DeleteFood } from "./DeleteFood.js";
+import { FoodForm, type DraftGuard, type Outcome } from "./FoodForm.js";
+import { readRecent, recentEntries, recentFoods } from "./foods.js";
+import { pretty, stamp } from "./format.js";
+import { DaySummary, GoalEditor } from "./Goal.js";
+import { ExportButton, WeekChart, WeekDays, WeekSummary } from "./WeekLog.js";
+import { mealCount, nextDayCheck, readPage, shift, today } from "./history.js";
+import { useMedia, usePhone, useShortcuts } from "./hooks.js";
 import { pollInterval } from "./journalReads.js";
+import { Settings } from "./Settings.js";
+import { Shell, views, type Appearance, type View } from "./Shell.js";
+import { focus, IconButton, Notice, PageHead, type Client } from "./ui.js";
 
-const views = { journal: "Journal", history: "History", agents: "Agents", settings: "Settings" };
-type View = keyof typeof views;
 type Route = { view: View; day: string; ticket: string };
 type Position = { expanded: string[]; pages: number; scroll: number; target: string };
-type Outcome = { text: string; moved?: string; warning?: boolean };
-type InlineAction =
-  | { mode: "add"; zone: string; from: string }
-  | { mode: "edit"; entry: Entry; zone: string }
-  | { mode: "delete"; entry: Entry; zone: string }
-  | null;
+type Action =
+  | { mode: "add"; zone: string; from: string; repeat?: Entry }
+  | { mode: "edit" | "delete"; zone: string; entry: Entry };
 type LoadOptions = {
   mode?: "visit" | "refresh" | "focus" | "poll" | "mutation";
-  previous?: Period | undefined;
+  previous?: Period;
   count?: number;
   after?: string;
 };
+
+const recentLifetime = 5 * 60_000;
 
 function initial(zone: string): Route {
   const ticket = authorizationTicket();
@@ -37,16 +44,9 @@ function initial(zone: string): Route {
   return { view, day: history.state?.day ?? today(zone), ticket };
 }
 
-type JournalProps = {
-  db: Client;
-  initialZone: string;
-  online: boolean;
-  navigation: HTMLElement;
-  theme: Theme;
-  setTheme: (theme: Theme) => void;
-};
+type Props = { db: Client; initialZone: string; online: boolean; appearance: Appearance };
 
-export function Journal({ db, initialZone, online, navigation, theme, setTheme }: JournalProps) {
+export function Journal({ db, initialZone, online, appearance }: Props) {
   const [zone, setZone] = useState(initialZone);
   const [route, setRoute] = useState(() => initial(zone));
   const { day, view, ticket } = route;
@@ -60,9 +60,9 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   const [checked, setChecked] = useState("");
   const [busy, setBusy] = useState(true);
   const [failure, setFailure] = useState<"read" | "more" | null>(null);
-  const [outcome, setOutcome] = useState<Outcome>();
+  const [warning, setWarning] = useState("");
   const [announcement, announce] = useState("");
-  const [inlineAction, setInlineAction] = useState<InlineAction>(null);
+  const [action, setAction] = useState<Action | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);
   const request = useRef(0);
   const goalRequest = useRef(0);
@@ -92,7 +92,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       let pageCount = previous ? pages.current : 0;
       try {
         // A slow optional goal must not delay foods or the next cursor.
-        if (!week && !previous) {
+        if (!previous) {
           const id = ++goalRequest.current;
           void db.journal.goal().then((result) => {
             if (id === goalRequest.current) setGoal(result);
@@ -103,18 +103,14 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
           const page = i === 0 && cached ? cached.data : await readPage(db, day, week, rows);
           if (seq !== request.current) return;
           if (page === "changed") {
-            setOutcome({
-              text: "Entries or the time zone changed. Reloading from the first page.",
-              warning: true,
-            });
+            setWarning("Entries or the time zone changed. Reloading from the first page.");
             void load();
             return;
           }
           if (!rows) {
             lastRead.current = at;
             if (!cached) db.journal.remember(day, week, page, at);
-            if (quiet && page.version === version.current.id && page.timezone === version.current.zone)
-              return;
+            if (quiet && page.version === version.current.id && page.timezone === version.current.zone) return;
           }
           rows = page;
           pageCount++;
@@ -130,10 +126,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         setData(rows);
         setZone(rows.timezone);
         setChecked(new Date(at).toISOString());
-        setExpanded((open) => {
-          if (saved) return saved.expanded;
-          return open.filter((id) => meals.some((m) => m.id === id));
-        });
+        setExpanded((open) => saved?.expanded ?? open.filter((id) => meals.some((m) => m.id === id)));
         if (previous) {
           const first = meals[previous.meals.length];
           if (first) focus("meal-" + first.id);
@@ -154,9 +147,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         if (seq === request.current && !quiet) {
           setFailure(previous ? "more" : "read");
           if (pages.current)
-            announce(
-              previous ? "Couldn’t load more items." : "Refresh failed. These items may be out of date.",
-            );
+            announce(previous ? "Couldn’t load more items." : "Refresh failed. These items may be out of date.");
         }
       } finally {
         if (seq === request.current && !quiet) setBusy(false);
@@ -164,6 +155,16 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
     },
     [day, reading, week, db],
   );
+
+  // Forget everything read for the previous day or page.
+  function reset() {
+    request.current++;
+    pages.current = 0;
+    setData(undefined);
+    setChecked("");
+    setFailure(null);
+    setWarning("");
+  }
 
   function navigate(next: Route, back = false) {
     const index = history.state?.position ?? 0;
@@ -178,43 +179,36 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       history.pushState({ day: next.day, position: index + 1 }, "", "#" + next.view);
     }
     position.current = back ? index : index + 1;
-    request.current++;
-    goalRequest.current++;
-    pages.current = 0;
     restore.current = back ? positions.current.get(index) : undefined;
-    setInlineAction(null);
+    reset();
+    goalRequest.current++;
+    setAction(null);
     setExpanded([]);
     setEditingGoal(undefined);
     setGoal(undefined);
-    setData(undefined);
-    setChecked("");
-    setFailure(null);
     setBusy(true);
     setRoute(next);
-    setOutcome(undefined);
     announce("");
     if (next.view !== view) {
       window.scrollTo(0, 0);
       focus("heading");
     }
   }
-  function go(next: View, date = day) {
-    if (next === view && date === day) {
-      focus("heading");
-      return;
-    }
-    leave(() => navigate({ view: next, day: date, ticket: "" }));
-  }
+
   // Ask before a link, a date or the browser's Back button drops a draft.
   function leave(proceed: () => void) {
     const held = guard.current?.(() => {
       guard.current = undefined;
-      setInlineAction(null);
+      setAction(null);
       proceed();
     });
     if (!held) proceed();
-    return held;
   }
+  function go(next: View, date = day) {
+    if (next === view && date === day) return focus("heading");
+    leave(() => navigate({ view: next, day: date, ticket: "" }));
+  }
+
   useEffect(() => {
     const pop = () => {
       if (returning.current) {
@@ -226,7 +220,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         // The address already changed. Restore it until the draft is settled.
         const held = guard.current(() => {
           guard.current = undefined;
-          setInlineAction(null);
+          setAction(null);
           history.go(steps);
         });
         if (held) {
@@ -253,7 +247,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
   }, [route, online, load, db]);
 
   useEffect(() => {
-    if (inlineAction || editingGoal) return;
+    if (action || editingGoal) return;
     let timer: number;
     function checkDate() {
       window.clearTimeout(timer);
@@ -264,12 +258,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       if (current !== previous && day === previous && !week) {
         // Follow Today without pushing another navigation entry or changing
         // a deliberately selected historical date.
-        request.current++;
-        pages.current = 0;
-        setData(undefined);
-        setChecked("");
-        setFailure(null);
-        setOutcome(undefined);
+        reset();
         setBusy(online);
         history.replaceState({ ...history.state, day: current }, "");
         setRoute({ ...route, day: current });
@@ -284,7 +273,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       window.removeEventListener("focus", checkDate);
       document.removeEventListener("visibilitychange", checkDate);
     };
-  }, [route, zone, inlineAction, editingGoal, online, db]);
+  }, [route, zone, action, editingGoal, online, db]);
 
   useEffect(() => {
     if (!reading) {
@@ -295,7 +284,7 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
         document.removeEventListener("visibilitychange", db.journal.clear);
       };
     }
-    if (!online || inlineAction || editingGoal || busy || failure) return;
+    if (!online || action || editingGoal || busy || failure) return;
     let refreshing: "focus" | "poll" | undefined;
     function refreshQuietly(mode: "focus" | "poll") {
       if (document.hidden || !navigator.onLine) return;
@@ -325,256 +314,284 @@ export function Journal({ db, initialZone, online, navigation, theme, setTheme }
       window.removeEventListener("focus", foreground);
       document.removeEventListener("visibilitychange", foreground);
     };
-  }, [online, reading, inlineAction, editingGoal, busy, failure, load, db]);
+  }, [online, reading, action, editingGoal, busy, failure, load, db]);
 
-  function startAdd(from: string) {
+  const todayDate = today(zone);
+  const phone = usePhone();
+  const roomy = useMedia("(min-width: 1080px)");
+  const recent = useRecent(db, online && view === "journal" && !!data && (roomy || !!action), todayDate, data?.meals);
+
+  // Opening a form or dialog holds the list still, so drop any read in flight.
+  function start(next: Action) {
     request.current++;
-    setInlineAction({ mode: "add", zone, from });
+    setAction(next);
   }
-  function startEdit(entry: Entry) {
-    request.current++;
-    setInlineAction({ mode: "edit", entry, zone });
+  const add = (from = "add") => start({ mode: "add", zone, from });
+  // Logging an earlier food again means now, so it lands on today.
+  function repeat(entry: Entry, from: string) {
+    if (day === todayDate) return start({ mode: "add", zone, from, repeat: entry });
+    navigate({ view: "journal", day: todayDate, ticket: "" });
+    setAction({ mode: "add", zone, from: "add", repeat: entry });
   }
-  function startDelete(entry: Entry) {
-    request.current++;
-    setInlineAction({ mode: "delete", entry, zone });
+  function cancel() {
+    setAction(null);
+    if (action) focus(action.mode === "add" ? action.from : "meal-" + action.entry.id);
   }
-  function cancelInline() {
-    const target = !inlineAction ? "add" : inlineAction.mode === "add" ? inlineAction.from : "meal-" + inlineAction.entry.id;
-    setInlineAction(null);
-    focus(target);
-  }
-  function finishInline(text: string, saved?: Entry, inspectDay?: string) {
-    const prevId = inlineAction && inlineAction.mode !== "add" ? inlineAction.entry.id : undefined;
-    const index = prevId ? (data?.meals.findIndex((meal) => meal.id === prevId) ?? -1) : -1;
-    const neighbor = index >= 0 ? (data?.meals[index + 1] ?? data?.meals[index - 1]) : undefined;
+  function finish(outcome: Outcome) {
+    const id = action && action.mode !== "add" ? action.entry.id : undefined;
+    const index = data?.meals.findIndex((meal) => meal.id === id) ?? -1;
+    const neighbor = index < 0 ? undefined : (data?.meals[index + 1] ?? data?.meals[index - 1]);
+    const saved = outcome.kind === "saved" ? outcome.entry : undefined;
     const target = saved ?? neighbor;
-    setInlineAction(null);
-    if (inspectDay && inspectDay !== day) {
-      go("journal", inspectDay);
-    } else {
+    guard.current = undefined;
+    setAction(null);
+    if (outcome.kind === "check" && outcome.day !== day) go("journal", outcome.day);
+    else
       void load({
         count: pages.current || 1,
         after: target ? "meal-" + target.id : "add",
         mode: "mutation",
       });
-    }
-    setOutcome({
-      text,
-      moved: saved && saved.day !== day ? saved.day : "",
-      warning: !!inspectDay,
+    if (outcome.kind === "check") return setWarning(outcome.text);
+    const moved = saved && saved.day !== day ? saved.day : undefined;
+    toast({
+      title: outcome.text,
+      variant: outcome.kind === "saved" ? "success" : "default",
+      ...(moved && { action: { label: "View " + pretty(moved), onClick: () => openDay.current(moved) } }),
     });
   }
 
-  useEffect(() => {
-    if (!outcome || outcome.moved || outcome.warning) return;
-    const timer = window.setTimeout(() => setOutcome(undefined), 5000);
-    return () => window.clearTimeout(timer);
-  }, [outcome]);
-
   const open = (date: string) => go("journal", date);
+  // A toast can outlive the render that made it.
+  const openDay = useRef(open);
+  openDay.current = open;
   const refresh = () => void load({ count: pages.current || 1 });
+  const select = (date: string) => (date === day ? refresh() : go(view, date));
   const disabled = !!failure || !online || busy;
-  const offline = !online && <Notice kind="warn">You’re offline. Reconnect to make changes.</Notice>;
-  const todayDate = today(zone);
+  const canAdd = !disabled && !!data && !action;
+
+  const step = (days: number) => () => {
+    if (canStep(day, days)) select(shift(day, days));
+  };
+  useShortcuts(
+    {
+      "[": step(week ? -7 : -1),
+      "]": step(week ? 7 : 1),
+      t: () => day !== todayDate && select(todayDate),
+      n: () => !week && canAdd && add(),
+    },
+    reading && !action && !editingGoal,
+  );
+
+  const shell = { appearance, view, go };
+  if (view === "agents")
+    return (
+      <Shell {...shell}>
+        {!online && <Notice kind="warning">You’re offline. Reconnect to make changes.</Notice>}
+        <Agents key={ticket} db={db} zone={zone} online={online} ticket={ticket} />
+      </Shell>
+    );
+  if (view === "settings")
+    return (
+      <Shell {...shell}>
+        {!online && <Notice kind="warning">You’re offline. Reconnect to make changes.</Notice>}
+        <Settings db={db} zone={zone} online={online} changeZone={setZone} appearance={appearance} />
+      </Shell>
+    );
+
+  const form = (entry: Entry | null, again?: Entry) => (
+    <FoodForm
+      key={entry?.id ?? again?.id ?? "new"}
+      db={db}
+      zone={action?.zone ?? zone}
+      date={day}
+      online={online}
+      entry={entry}
+      repeat={again}
+      foods={recentFoods(recent)}
+      cancel={cancel}
+      finish={finish}
+      guard={guard}
+    />
+  );
 
   return (
-    <>
-      {createPortal(
-        <nav aria-label="Main">
-          {(Object.keys(views) as View[]).map((v) => (
-            <a
-              key={v}
-              id={"nav-" + v}
-              href={"#" + v}
-              aria-current={view === v ? "page" : undefined}
-              onClick={(e) => {
-                e.preventDefault();
-                go(v);
+    <Shell {...shell}>
+      <PageHead
+        title={<DateTitle key={view} day={day} current={todayDate} week={week} />}
+        sub={dateNote(day, todayDate, week)}
+        nav={<DateNav day={day} current={todayDate} week={week} select={select} />}
+        actions={
+          <>
+            <IconButton
+              icon="refresh"
+              label={week ? "Refresh history" : "Refresh journal"}
+              disabled={busy || !online}
+              onClick={refresh}
+            />
+            {week ? (
+              <ExportButton db={db} day={day} disabled={disabled || !data || !mealCount(data)} />
+            ) : (
+              <Button id="add" disabled={!canAdd} onClick={() => add()}>
+                <Icon name="plus" />
+                Add food
+                {!phone && <Kbd>N</Kbd>}
+              </Button>
+            )}
+          </>
+        }
+      />
+      <span className="teddy-sr-only" role="status">
+        {!online ? "You’re offline. Changes are paused." : busy ? "Loading entries…" : announcement}
+      </span>
+      {warning && (
+        <Notice
+          kind="warning"
+          action={
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setWarning("");
+                focus("heading");
               }}
             >
-              <Icon name={v} />
-              {views[v]}
-            </a>
-          ))}
-        </nav>,
-        navigation,
+              Dismiss
+            </Button>
+          }
+        >
+          {warning}
+        </Notice>
       )}
-      {!reading && offline}
-      {view === "agents" ? (
-        <Agents key={ticket} db={db} zone={zone} online={online} ticket={ticket} />
-      ) : view === "settings" ? (
-        <Settings
-          db={db}
-          zone={zone}
-          online={online}
-          changeZone={setZone}
-          theme={theme}
-          setTheme={setTheme}
-        />
-      ) : (
-        <>
-          <DateToolbar
-            key={view}
-            day={day}
-            current={todayDate}
-            week={week}
-            select={(date) => {
-              if (date === day) refresh();
-              else go(view, date);
-            }}
-            refresh={refresh}
-            disabled={busy || !online}
-          >
-            {!week && <AddButton id="add-top" disabled={disabled || !data || !!inlineAction} onAdd={startAdd} />}
-          </DateToolbar>
-          <div role="status" className={outcome ? "feedback" : "sr"}>
-            {outcome && (
-              <Notice kind={outcome.warning ? "warn" : "ok"}>
-                <p>{outcome.text}</p>
-                {outcome.moved && (
-                  <button onClick={() => open(outcome.moved!)}>View {pretty(outcome.moved)}</button>
-                )}
-                <button
-                  onClick={() => {
-                    setOutcome(undefined);
-                    focus("heading");
-                  }}
-                >
-                  Dismiss
-                </button>
-              </Notice>
-            )}
-            <span className="sr">
-              {!online ? "You’re offline. Changes are paused." : busy ? "Loading entries…" : announcement}
-            </span>
-          </div>
-          {(failure || !online) && (
-            <Notice kind={data || !online ? "warn" : "bad"}>
-              <p>
-                {!online
-                  ? "You’re offline. Reconnect to refresh."
-                  : failure === "more"
-                    ? "Couldn’t load more items."
-                    : data
-                      ? "Refresh failed. These items may be out of date."
-                      : "We couldn’t load these entries. Check your connection and try again."}
-                {checked && <> Last checked {stamp(checked, zone)}.</>}
-              </p>
-              {online && (
-                <button
-                  disabled={busy}
-                  onClick={failure === "more" ? () => void load({ previous: data }) : refresh}
-                >
-                  {failure === "more" ? "Retry page" : data ? "Retry refresh" : "Retry"}
-                </button>
+      {(failure || !online) && (
+        <Notice
+          kind={data || !online ? "warning" : "destructive"}
+          action={
+            online && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={failure === "more" ? () => void load({ previous: data }) : refresh}
+              >
+                Retry
+              </Button>
+            )
+          }
+        >
+          {!online
+            ? "You’re offline. Reconnect to refresh."
+            : failure === "more"
+              ? "Couldn’t load more items."
+              : data
+                ? "Refresh failed. These items may be out of date."
+                : "We couldn’t load these entries. Check your connection and try again."}
+          {checked && ` Last checked ${stamp(checked, zone)}.`}
+        </Notice>
+      )}
+      <div aria-busy={busy}>
+        {busy && !data && <Loading week={week} />}
+        {data && week && (
+          <>
+            <WeekSummary data={data} goal={goal?.kcal ?? null} />
+            <div className="split split-week">
+              <WeekChart data={data} goal={goal?.kcal ?? null} current={todayDate} open={open} />
+              <WeekDays data={data} goal={goal?.kcal ?? null} current={todayDate} open={open} />
+            </div>
+          </>
+        )}
+        {data && !week && (
+          <div className="split split-day">
+            <aside>
+              <DaySummary
+                total={data.total_kcal}
+                count={mealCount(data)}
+                goal={goal}
+                disabled={disabled}
+                edit={(snapshot) => {
+                  // Discard a quiet refresh that started before this edit.
+                  request.current++;
+                  goalRequest.current++;
+                  setEditingGoal(snapshot);
+                }}
+                retry={refresh}
+              />
+              {roomy && (
+                <Recent
+                  entries={recentEntries(recent).slice(0, 8)}
+                  disabled={!canAdd}
+                  repeat={(entry) => repeat(entry, "add")}
+                />
               )}
-            </Notice>
-          )}
-          <div aria-busy={busy}>
-            {busy && !data && (
-              <div aria-hidden="true">
-                <div className="skeleton summary-skeleton" />
-                {[1, 2, 3, 4].map((row) => (
-                  <div className="skeleton row-skeleton" key={row} />
-                ))}
-              </div>
-            )}
-            {data && (
-              <>
-                {week ? (
-                  <WeekSummary data={data} />
-                ) : (
-                  <DaySummary
-                    total={data.total_kcal}
-                    count={mealCount(data)}
-                    goal={goal}
-                    disabled={disabled}
-                    edit={(snapshot) => {
-                      // Discard a quiet refresh that started before this edit.
-                      request.current++;
-                      goalRequest.current++;
-                      setEditingGoal(snapshot);
-                    }}
-                    retry={refresh}
-                  />
-                )}
-                {week ? (
-                  <DailyEstimates data={data} current={todayDate} open={open} />
-                ) : (
-                  <MealList
-                    data={data}
-                    disabled={disabled}
-                    expanded={expanded}
-                    toggle={(id, show) =>
-                      setExpanded((list) => (show ? [...list, id] : list.filter((x) => x !== id)))
-                    }
-                    editingId={inlineAction?.mode === "edit" ? inlineAction.entry.id : null}
-                    deletingId={inlineAction?.mode === "delete" ? inlineAction.entry.id : null}
-                    adding={inlineAction?.mode === "add"}
-                    onStartAdd={startAdd}
-                    onEdit={startEdit}
-                    onDelete={startDelete}
-                    renderAdd={() => (
-                      <FoodForm
-                        db={db}
-                        zone={inlineAction?.zone ?? zone}
-                        date={day}
-                        online={online}
-                        entry={null}
-                        cancel={cancelInline}
-                        finish={finishInline}
-                        guard={guard}
-                      />
-                    )}
-                    renderEdit={(entry) => (
-                      <FoodForm
-                        db={db}
-                        zone={inlineAction?.zone ?? zone}
-                        date={day}
-                        online={online}
-                        entry={entry}
-                        cancel={cancelInline}
-                        finish={finishInline}
-                        guard={guard}
-                      />
-                    )}
-                    renderDelete={(entry) => (
-                      <FoodDelete
-                        db={db}
-                        zone={inlineAction?.zone ?? zone}
-                        online={online}
-                        entry={entry}
-                        cancel={cancelInline}
-                        finish={finishInline}
-                      />
-                    )}
-                    more={() => void load({ previous: data })}
-                  />
-                )}
-              </>
-            )}
-          </div>
-          {editingGoal && (
-            <GoalEditor
-              db={db}
-              goal={editingGoal}
-              online={online}
-              close={(saved, reload) => {
-                setEditingGoal(undefined);
-                goalRequest.current++;
-                if (saved) {
-                  db.journal.saved(saved);
-                  setGoal(saved);
-                  setOutcome({ text: saved.kcal ? "Daily goal saved." : "Daily goal cleared." });
-                }
-                if (reload) refresh();
-                focus("daily-goal");
-              }}
+            </aside>
+            <DayLog
+              data={data}
+              disabled={disabled}
+              expanded={expanded}
+              toggle={(id, show) => setExpanded((list) => (show ? [...list, id] : list.filter((x) => x !== id)))}
+              adding={action?.mode === "add" && form(null, action.repeat)}
+              editing={action?.mode === "edit" ? { id: action.entry.id, form: form(action.entry) } : null}
+              add={() => add("add-first")}
+              edit={(entry) => start({ mode: "edit", entry, zone })}
+              repeat={(entry) => repeat(entry, "add")}
+              remove={(entry) => start({ mode: "delete", entry, zone })}
+              more={() => void load({ previous: data })}
             />
-          )}
-        </>
+          </div>
+        )}
+      </div>
+      {action?.mode === "delete" && (
+        <DeleteFood db={db} zone={action.zone} online={online} entry={action.entry} cancel={cancel} finish={finish} />
       )}
-    </>
+      {editingGoal && (
+        <GoalEditor
+          db={db}
+          goal={editingGoal}
+          online={online}
+          close={(saved, reload) => {
+            setEditingGoal(undefined);
+            goalRequest.current++;
+            if (saved) {
+              db.journal.saved(saved);
+              setGoal(saved);
+              toast({ title: saved.kcal ? "Daily goal saved." : "Daily goal cleared.", variant: "success" });
+            }
+            if (reload) refresh();
+            focus("daily-goal");
+          }}
+        />
+      )}
+    </Shell>
   );
+}
+
+function Loading({ week }: { week: boolean }) {
+  return (
+    <div className={week ? "split split-week" : "split split-day"} aria-hidden="true">
+      <Skeleton className="loading-block" />
+      <div className="loading-rows">
+        {[1, 2, 3, 4].map((row) => (
+          <Skeleton key={row} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Suggestions are a convenience. If they cannot be read, the open day's own
+// entries still work and nothing else depends on them.
+function useRecent(db: Client, wanted: boolean, ending: string, shown: Entry[] = []) {
+  const [read, setRead] = useState<{ entries: Entry[]; ending: string; at: number }>();
+  const stale = !read || read.ending !== ending || Date.now() - read.at > recentLifetime;
+  useEffect(() => {
+    if (!wanted || !stale) return;
+    let current = true;
+    void readRecent(db, ending)
+      .catch(() => [])
+      .then((entries) => current && setRead({ entries, ending, at: Date.now() }));
+    return () => {
+      current = false;
+    };
+  }, [db, wanted, stale, ending]);
+  return [...shown, ...(read?.entries ?? [])];
 }

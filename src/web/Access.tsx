@@ -1,231 +1,193 @@
-import { useState } from "react";
-import { focus, Heading, limitAdvice, Notice, validZone, ZoneField, type Client } from "./ui.js";
+import { useState, type ReactNode } from "react";
+import { Button } from "@/components/teddyui/button";
+import { Field, FieldError, FieldLabel } from "@/components/teddyui/field";
+import { Icon, type IconName } from "@/components/teddyui/icon";
+import { Skeleton } from "@/components/teddyui/skeleton";
+import { Link, Text } from "@/components/teddyui/text";
+import { authorizationTicket, providerName, signInFailed } from "./authorization.js";
+import { limitAdvice, validZone } from "./format.js";
+import { focus, Notice, PageTitle, ZoneInput, type Client } from "./ui.js";
 
-export type Access =
-  | "loading"
-  | "login"
-  | "expired"
-  | "failed"
-  | { db: Client; zone: string | null; denied?: boolean };
+type Setup = { db: Client; zone: string | null; denied?: boolean };
+export type AccessState = "loading" | "login" | "expired" | "failed" | Setup;
 
-const pending = "authorization-ticket";
-const fragmentTicket = () => /^#authorize=([A-Za-z0-9_.-]{1,8192})$/.exec(location.hash)?.[1];
+type Props = { online: boolean; refresh: () => void };
 
-// The signed request is local to this tab. The provider only ever sees the
-// normal sign-in callback. Never use a client-supplied return URL here.
-export function captureAuthorization() {
-  if (new URLSearchParams(location.search).get("signin") === "failed") return clearAuthorization();
-  const ticket = fragmentTicket();
-  if (!ticket) return;
-  try {
-    sessionStorage.setItem(pending, ticket);
-    history.replaceState(history.state, "", location.pathname + location.search);
-  } catch {
-    // A signed-in user can still review the request from the fragment.
-  }
+export function Access({ access, ...props }: Props & { access: AccessState }) {
+  if (access === "loading") return <Checking />;
+  if (access === "failed") return <Unavailable {...props} />;
+  if (access === "login" || access === "expired") return <SignIn expired={access === "expired"} {...props} />;
+  return <FirstRun {...props} {...access} />;
 }
 
-export function authorizationTicket() {
-  // Writes can fail even when storage is readable. Prefer the current request.
-  const ticket = fragmentTicket();
-  if (ticket) return ticket;
-  try {
-    return sessionStorage.getItem(pending) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export function clearAuthorization() {
-  try {
-    sessionStorage.removeItem(pending);
-  } catch {
-    // Storage may be disabled.
-  }
-  if (location.hash.startsWith("#authorize=")) history.replaceState(history.state, "", "/");
-}
-
-function signIn() {
-  location.assign("/api/login");
-}
-
-export function providerName() {
+function Panel({ title, intro, children }: { title: string; intro?: ReactNode; children: ReactNode }) {
   return (
-    import.meta.env.VITE_PROVIDER_NAME?.trim() ||
-    (location.hostname === "127.0.0.1" ? "local sign-in" : "OpenID Connect")
+    <section className="access">
+      <PageTitle>{title}</PageTitle>
+      {intro && <Text className="quiet">{intro}</Text>}
+      {children}
+    </section>
   );
 }
 
-export function Start({ access, online, refresh }: { access: Access; online: boolean; refresh: () => void }) {
+const Privacy = () => (
+  <Link className="access-privacy" href="/privacy.html">
+    Privacy
+  </Link>
+);
+
+function Checking() {
+  return (
+    <section className="access" aria-busy="true">
+      <div className="teddy-sr-only">
+        <PageTitle>Checking access…</PageTitle>
+        <p role="status">Looking for your journal.</p>
+      </div>
+      <Skeleton style={{ height: 32, width: "50%" }} />
+      <Skeleton style={{ height: 20 }} />
+      <Skeleton style={{ height: 48 }} />
+    </section>
+  );
+}
+
+function Unavailable({ online, refresh }: Props) {
+  return (
+    <Panel title="Journal unavailable">
+      <Notice kind="destructive">Couldn’t check access. Check your connection and try again.</Notice>
+      <Button size="lg" disabled={!online} onClick={refresh}>
+        Retry
+      </Button>
+      <Privacy />
+    </Panel>
+  );
+}
+
+const features: [IconName, string][] = [
+  ["list", "Log foods, portions and calories in one list."],
+  ["bar-chart", "See what’s left of your daily goal and review the last seven days."],
+  ["link", "Let a chat agent add foods you confirm."],
+];
+
+function SignIn({ expired, online }: Props & { expired: boolean }) {
+  const failed = signInFailed();
+  const connecting = !!authorizationTicket();
+  const title = expired ? "Session expired" : failed ? "Sign-in failed" : connecting ? "Connect agent" : "Sign in";
+  return (
+    <Panel
+      title={title}
+      intro={
+        expired
+          ? "Your session ended. Sign in again to open your journal."
+          : connecting
+            ? "Sign in to review the request. Agents can only access your journal after you approve."
+            : "Open your private calorie journal."
+      }
+    >
+      {failed && <Notice kind="destructive">Sign-in was canceled or unavailable.</Notice>}
+      <Button size="lg" disabled={!online} onClick={() => location.assign("/api/login")}>
+        Continue with {providerName()}
+      </Button>
+      {!expired && !connecting && (
+        <ul className="features">
+          {features.map(([icon, text]) => (
+            <li key={icon}>
+              <Icon name={icon} />
+              {text}
+            </li>
+          ))}
+        </ul>
+      )}
+      <Text className="quiet small">
+        We only store an anonymous account ID, never your name, email, or photo. No ads or tracking.
+      </Text>
+      <Privacy />
+    </Panel>
+  );
+}
+
+function FirstRun({ db, denied, online, refresh }: Props & Setup) {
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [busy, setBusy] = useState(false);
   const [full, setFull] = useState(false);
   const [error, setError] = useState("");
   const [zoneError, setZoneError] = useState("");
-  const failed = new URLSearchParams(location.search).get("signin") === "failed";
   const locked = busy || !online;
-  const connecting = !!authorizationTicket();
 
-  async function start(leave: boolean) {
-    if (typeof access === "string" || locked || (full && !leave)) return;
-    if (!leave && !validZone(zone)) {
-      setZoneError("Choose a valid time zone from the list.");
-      focus("zone");
-      return;
+  async function save() {
+    if (locked || full) return;
+    if (!validZone(zone)) {
+      setZoneError("Choose a time zone from the list.");
+      return focus("zone");
     }
     setBusy(true);
     setError("");
+    const result = await db.rpc("profile_set", { timezone: zone });
+    setBusy(false);
+    if (!result.error) return refresh();
+    if (result.code === "full") return setFull(true);
+    setError(
+      result.status === 429
+        ? `Your time zone wasn’t saved. ${limitAdvice}`
+        : "Could not save the time zone. Please retry.",
+    );
+  }
+
+  async function leave() {
+    if (locked) return;
+    setBusy(true);
+    setError("");
     try {
-      if (leave) return await access.db.logout();
-      const result = await access.db.rpc("profile_set", { timezone: zone });
-      if (result.error && result.code === "full") return setFull(true);
-      if (result.status === 429) return setError(`Your time zone wasn’t saved. ${limitAdvice}`);
-      if (result.error) throw Error();
-      refresh();
+      await db.logout();
     } catch {
-      setError(leave ? "Could not sign out. Please retry." : "Could not save the time zone. Please retry.");
-    } finally {
+      setError("Could not sign out. Please retry.");
       setBusy(false);
     }
   }
 
-  if (access === "loading") {
+  const end = (
+    <>
+      {error && <Notice kind="destructive">{error}</Notice>}
+      <Button size="lg" variant="outline" disabled={locked} onClick={() => void leave()}>
+        Sign out
+      </Button>
+    </>
+  );
+
+  if (denied)
     return (
-      <section className="access access-loading">
-        <div className="stack">
-          <div className="sr">
-            <Heading>Checking access…</Heading>
-          </div>
-          <div className="skeleton access-skel-title" aria-hidden="true" />
-          <div className="skeleton access-skel-line" aria-hidden="true" />
-          <div className="skeleton access-skel-btn" aria-hidden="true" />
-          <p role="status" className="sr">
-            Looking for your journal.
-          </p>
-        </div>
-      </section>
+      <Panel title="Access denied" intro="You don’t have access to this request.">
+        <Button size="lg" disabled={locked} onClick={refresh}>
+          Return to journal
+        </Button>
+        {end}
+      </Panel>
     );
-  }
-
-  const showOverview = typeof access === "string" && (access === "login" || access === "expired");
-
+  if (full)
+    return (
+      <Panel
+        title="Calorie Tracker is full"
+        intro="New journals are unavailable right now. If you already have one, sign out and use that account."
+      >
+        {end}
+      </Panel>
+    );
   return (
-    <section className={showOverview ? "access access-split" : "access access-single"}>
-      <div className="access-panel stack">
-        {access === "failed" ? (
-          <>
-            <div className="stack tight">
-              <Heading>Journal unavailable</Heading>
-              <p className="muted">We couldn’t reach your journal right now.</p>
-            </div>
-            <Notice kind="bad">Couldn’t check access. Check your connection and try again.</Notice>
-            <div className="access-actions">
-              <button className="primary" disabled={!online} onClick={refresh}>
-                Retry
-              </button>
-            </div>
-          </>
-        ) : typeof access === "string" ? (
-          <>
-            <div className="stack tight">
-              <Heading>
-                {access === "expired"
-                  ? "Session expired"
-                  : failed
-                    ? "Sign-in failed"
-                    : connecting
-                      ? "Connect agent"
-                      : "Sign in"}
-              </Heading>
-              <p className="muted">
-                {access === "expired"
-                  ? "Your session ended. Sign in again to open your journal."
-                  : connecting
-                    ? "Sign in to review the request. Agents can only access your journal after you approve."
-                    : "Open your private calorie journal and daily progress."}
-              </p>
-            </div>
-            {failed && <Notice kind="bad">Sign-in was canceled or unavailable.</Notice>}
-            <div className="access-actions">
-              <button className="primary access-cta" disabled={!online} onClick={signIn}>
-                Continue with {providerName()}
-              </button>
-            </div>
-            <p className="small">
-              We only store an anonymous account ID, never your name, email, or photo. No ads or tracking.
-            </p>
-          </>
-        ) : (
-          <>
-            {access.denied ? (
-              <>
-                <div className="stack tight">
-                  <Heading>Access denied</Heading>
-                  <p className="muted">You don’t have access to this request.</p>
-                </div>
-                <div className="access-actions">
-                  <button className="primary" disabled={locked} onClick={refresh}>
-                    Return to journal
-                  </button>
-                </div>
-              </>
-            ) : full ? (
-              <>
-                <div className="stack tight">
-                  <Heading>Calorie Tracker is full</Heading>
-                  <p role="status" className="muted">
-                    New journals are unavailable right now. If you already have one, sign out and use that
-                    account.
-                  </p>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="stack tight">
-                  <Heading>Time zone</Heading>
-                  <p className="muted">
-                    Used to group foods by local day and reset your daily goal at midnight.
-                  </p>
-                </div>
-                <ZoneField
-                  value={zone}
-                  labeled={false}
-                  change={(v) => {
-                    setZone(v);
-                    setZoneError("");
-                  }}
-                  error={zoneError}
-                />
-                <div className="access-actions">
-                  <button className="primary access-cta" disabled={locked} onClick={() => void start(false)}>
-                    Continue
-                  </button>
-                </div>
-              </>
-            )}
-            {error && <Notice kind="bad">{error}</Notice>}
-            <button className="outline" disabled={locked} onClick={() => void start(true)}>
-              Sign out
-            </button>
-          </>
-        )}
-        {typeof access === "string" && (
-          <a className="text-link" href="/privacy.html">
-            Privacy
-          </a>
-        )}
-      </div>
-
-      {showOverview && (
-        <aside className="access-overview stack" aria-label="About Calorie Tracker">
-          <h2>A private daily food log</h2>
-          <ul className="steps">
-            <li>Log foods, portions and calories in one list.</li>
-            <li>See what’s left of your daily goal and review the last seven days.</li>
-            <li>Approve a chat agent to read your journal and add foods you confirm.</li>
-          </ul>
-        </aside>
-      )}
-    </section>
+    <Panel title="Time zone" intro="Groups foods by your local day and resets your daily goal at midnight.">
+      <Field invalid={!!zoneError}>
+        <FieldLabel className="teddy-sr-only">Time zone</FieldLabel>
+        <ZoneInput
+          value={zone}
+          change={(next) => {
+            setZone(next);
+            setZoneError("");
+          }}
+        />
+        <FieldError match={!!zoneError}>{zoneError}</FieldError>
+      </Field>
+      <Button size="lg" disabled={locked} onClick={() => void save()}>
+        Continue
+      </Button>
+      {end}
+    </Panel>
   );
 }

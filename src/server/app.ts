@@ -34,7 +34,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
   app.use((_req, res, next) => {
     res.set({
       "Content-Security-Policy":
-        "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "default-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",

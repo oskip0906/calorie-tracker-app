@@ -1,4 +1,19 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import {
+  Autocomplete,
+  AutocompleteContent,
+  AutocompleteInput,
+  AutocompleteItem,
+  AutocompleteList,
+} from "@/components/teddyui/autocomplete";
+import { Button } from "@/components/teddyui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/teddyui/collapsible";
+import { DatePicker } from "@/components/teddyui/date-picker";
+import { Field, FieldError, FieldLabel, FieldSet } from "@/components/teddyui/field";
+import { Icon } from "@/components/teddyui/icon";
+import { Input } from "@/components/teddyui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/teddyui/select";
+import { Textarea } from "@/components/teddyui/textarea";
 import type { Entry } from "../shared/meal.js";
 import {
   blankFood,
@@ -7,57 +22,80 @@ import {
   makeDraft,
   occurrences,
   parseTime,
+  repeatDraft,
   unfinished,
+  type FoodDraft,
 } from "./draft.js";
-import { Icon } from "./Icon.js";
-import { ConfirmButton, focus, kcal, Notice, pretty, Review, stamp, type Client } from "./ui.js";
+import type { Food } from "./foods.js";
+import { kcal, monthDay, pretty, toDate, toDay } from "./format.js";
+import { Confirm, ConfirmButton, focus, IconButton, Notice, Review, type Client } from "./ui.js";
 
 // Holds back navigation while a draft is unsaved. Returns false when there is
 // nothing to lose, or keeps the callback until the person chooses Discard.
 export type DraftGuard = (proceed: () => void) => boolean;
+// "saved" changed the journal, "info" did not, and "check" could not tell, so it
+// sends the person to the day where they can look.
+export type Outcome =
+  | { kind: "saved"; text: string; entry?: Entry }
+  | { kind: "info"; text: string }
+  | { kind: "check"; text: string; day: string };
+export type Finish = (outcome: Outcome) => void;
 
-const monthDay = { month: "short", day: "numeric" } as const;
+export const gone: Outcome = { kind: "info", text: "This entry is no longer available." };
 
 type FormProps = {
   db: Client;
   zone: string;
+  /** The day on screen. New entries start on it. */
   date: string;
   online: boolean;
   entry: Entry | null;
+  /** An earlier entry to log again, as a new one. */
+  repeat?: Entry;
+  foods?: Food[];
   cancel: () => void;
-  finish: (message: string, entry?: Entry, inspectDay?: string) => void;
+  finish: Finish;
   guard?: RefObject<DraftGuard | undefined>;
 };
 
-export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard }: FormProps) {
+export function FoodForm(props: FormProps) {
+  const { db, zone, date, online, entry, repeat, foods = [], cancel, finish, guard } = props;
   const [base, setBase] = useState(entry);
-  const [original, setOriginal] = useState(() => makeDraft(entry, date, zone));
+  const [original, setOriginal] = useState(() =>
+    repeat ? repeatDraft(repeat, date, zone) : makeDraft(entry, date, zone),
+  );
   const [draft, setDraft] = useState(original);
-  const [showMore, setShowMore] = useState(() => !!entry?.notes || (!!entry && original.day !== date));
+  const [showMore, setShowMore] = useState(() => !!original.notes || (!!entry && original.day !== date));
   const [discard, setDiscard] = useState<{ proceed?: () => void }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [recovery, setRecovery] = useState<"unconfirmed" | "conflict">();
   const [latest, setLatest] = useState<Entry>();
+  const formRef = useRef<HTMLFormElement>(null);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(original);
   const options = occurrences(draft, base, zone);
-  const { day, time, choice, label, items, notes, grouped } = draft;
-  const isGrouped = grouped || items.length > 1;
-  const formId = base ? `food-form-${base.id}` : "food-form-new";
-  const formRef = useRef<HTMLFormElement>(null);
+  const { day, time, choice, items, notes } = draft;
+  const isGrouped = draft.grouped || items.length > 1;
   const firstField = isGrouped ? "label" : "food0";
 
   const { errors, meal } = inspect(draft, options);
   // Explain wrong values where they are. Point out blanks once, beside Save.
-  const shown = (id: string) => errors.has(id) && !unfinished(draft, id);
-  const hint = dirty ? [...errors].find(([id]) => !shown(id))?.[1] : undefined;
-  const showDetails = showMore || shown("notes") || shown("day");
+  const wrong = (id: string) => errors.has(id) && !unfinished(draft, id);
+  const hint = dirty ? [...errors].find(([id]) => !wrong(id))?.[1] : undefined;
+  const showDetails = showMore || wrong("notes") || wrong("day");
 
   useEffect(() => {
-    document.getElementById(firstField)?.focus({ preventScroll: true });
+    // A Field gives its input the ID after the first render.
+    focus(firstField);
     formRef.current?.scrollIntoView({ block: "nearest" });
   }, []);
+
+  // The Save button that had focus is gone, so move to what replaced the form.
+  const recovering = latest ? "latest" : recovery;
+  useEffect(() => {
+    if (recovering) focus("entry-recovery");
+  }, [recovering]);
 
   useEffect(() => {
     if (!guard) return;
@@ -65,7 +103,6 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard 
       if (busy) return true;
       if (!dirty || recovery) return false;
       setDiscard({ proceed });
-      focus("discard");
       return true;
     };
     return () => {
@@ -84,60 +121,37 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard 
     return () => window.removeEventListener("beforeunload", unload);
   }, [dirty, busy]);
 
-  const parsedKcals = items
-    .filter((item) => decimal.test(item.kcal.trim()))
-    .map((item) => Number(item.kcal));
-  const liveTotal = parsedKcals.reduce((sum, value) => sum + value, 0);
-
-  function update(change: Partial<typeof draft>) {
+  function update(change: Partial<FoodDraft>) {
     setDraft((prev) => ({ ...prev, ...change }));
     setError("");
   }
-
-  function setItem(index: number, change: Partial<typeof blankFood>) {
-    update({ items: items.map((item, i) => (i === index ? { ...item, ...change } : item)) });
-  }
-
-  function fieldProps(id: string) {
-    const wrong = shown(id);
-    return { id, "aria-invalid": wrong, "aria-describedby": wrong ? id + "-error" : undefined };
-  }
-
-  function correction(id: string) {
-    return (
-      shown(id) && (
-        <span role="alert" className="correction" id={id + "-error"}>
-          {errors.get(id)}
-        </span>
-      )
-    );
-  }
-
-  function keepEditing() {
-    setDiscard(undefined);
-    focus(firstField);
+  function setItem(index: number, change: Partial<Food | typeof blankFood>) {
+    setDraft((prev) => ({
+      ...prev,
+      items: prev.items.map((item, i) =>
+        i === index ? { ...item, ...change, kcal: String(change.kcal ?? item.kcal) } : item,
+      ),
+    }));
+    setError("");
   }
 
   function discardDraft() {
     if (discard?.proceed) discard.proceed();
-    else if (recovery || base !== entry) finish("Changes canceled.");
+    else if (base !== entry) finish({ kind: "info", text: "Changes canceled." });
     else cancel();
   }
 
   function requestClose() {
     if (busy) return;
-    if (dirty && recovery !== "unconfirmed") return setDiscard({});
-    if (recovery) {
-      finish(
-        recovery === "conflict"
-          ? "Check the latest entry before making changes."
-          : "Change unconfirmed. Check the journal before trying again.",
-        undefined,
-        base ? date : day,
-      );
-    } else {
-      discardDraft();
-    }
+    if (recovery === "unconfirmed")
+      return finish({
+        kind: "check",
+        text: "Change unconfirmed. Check the journal before trying again.",
+        day: base ? date : day,
+      });
+    if (dirty) return setDiscard({});
+    if (recovery) return finish({ kind: "check", text: "Check the latest entry before making changes.", day: date });
+    discardDraft();
   }
 
   async function checkEntry() {
@@ -148,7 +162,7 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard 
       setLatest(current.data);
       setError("");
     } else if (current.status === 404) {
-      finish("This entry is no longer available.");
+      return finish(gone);
     } else {
       setError("Couldn’t load the current entry. Check your connection and try again.");
     }
@@ -167,24 +181,19 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard 
 
   async function submit() {
     if (!online || busy || recovery || discard || !meal) return;
-
     setBusy(true);
     setError("");
     const result = base
       ? await db.rpc("meal_update", { id: base.id, revision: base.revision, meal })
       : await db.rpc("meal_create", { meal });
-
-    if (!result.error) {
-      finish(base ? "Changes saved." : "Food added.", result.data);
-      return;
-    }
+    if (!result.error) return finish({ kind: "saved", text: base ? "Changes saved." : "Food added.", entry: result.data });
 
     if (base && result.status === 409) {
       setRecovery("conflict");
-      await checkEntry();
-    } else if (base && result.status === 404) {
-      finish("This entry is no longer available.");
-    } else if (!result.status || result.status >= 500) {
+      return checkEntry();
+    }
+    if (base && result.status === 404) return finish(gone);
+    if (!result.status || result.status >= 500) {
       // Browser writes have no durable receipt. Never re-enable submit on an ambiguous reply.
       setRecovery("unconfirmed");
       setError(
@@ -193,8 +202,7 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard 
           : "We couldn’t confirm this save. Check the journal before adding it again.",
       );
     } else if (result.status === 429) {
-      const outcome = base ? "Changes not saved." : "Food not saved.";
-      const limit = base ? "edit" : "entry";
+      const [outcome, limit] = base ? ["Changes not saved.", "edit"] : ["Food not saved.", "entry"];
       setError(
         `${outcome} Your draft is still here. The app may be busy or out of storage, or you may have reached your ${limit} limit. Try again later.`,
       );
@@ -206,477 +214,351 @@ export function FoodForm({ db, zone, date, online, entry, cancel, finish, guard 
     setBusy(false);
   }
 
-  if (discard) {
-    return (
-      <div
-        className="food-composer food-confirm-bar"
-        role="region"
-        aria-label="Discard changes"
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            keepEditing();
-          }
-        }}
-      >
-        <p className="confirm-text">
-          <strong>Discard changes?</strong>
-          <span className="small">Your unsaved edits will be lost.</span>
-        </p>
-        <div className="inline-actions">
-          <button id="discard" type="button" className="outline" autoFocus onClick={keepEditing}>
-            Keep editing
-          </button>
-          <ConfirmButton className="danger" onClick={discardDraft}>
-            Discard
-          </ConfirmButton>
-        </div>
-      </div>
-    );
-  }
+  const discardDialog = discard && (
+    <Confirm
+      title="Discard changes?"
+      description="Your unsaved edits will be lost."
+      keep="Keep editing"
+      action="Discard"
+      destructive
+      cancel={() => setDiscard(undefined)}
+      confirm={discardDraft}
+    />
+  );
 
-  if (latest) {
+  if (latest)
     return (
-      <div className="food-composer stack" role="region" aria-label="Entry changed">
-        <div className="between">
+      <div className="food-form" id="entry-recovery" tabIndex={-1} role="region" aria-label="Entry changed">
+        <p>
           <strong>{recovery === "conflict" ? "This entry changed elsewhere" : "Current saved entry"}</strong>
-          <div className="inline-actions">
-            <button type="button" className="outline" onClick={requestClose}>
-              Cancel
-            </button>
-            <ConfirmButton className="primary" onClick={() => reload(latest)}>
-              Load latest
-            </ConfirmButton>
-          </div>
-        </div>
-        <p className="small">Review the latest version, then load it to reapply any changes.</p>
+          <br />
+          <span className="quiet small">Load the latest version, then reapply any changes.</span>
+        </p>
         <div className="compare">
           <div>
-            <strong>Latest saved</strong>
+            <span className="quiet small">Latest saved</span>
             <Review meal={latest} zone={zone} />
           </div>
           {base && (
             <div>
-              <strong>Previous version</strong>
+              <span className="quiet small">Previous version</span>
               <Review meal={base} zone={zone} />
             </div>
           )}
         </div>
-      </div>
-    );
-  }
-
-  if (recovery) {
-    return (
-      <div className="food-composer stack" role="region" aria-label="Save unconfirmed">
-        {error && <Notice kind="bad">{error}</Notice>}
-        <div className="inline-actions">
-          <button type="button" className="outline" disabled={busy} onClick={requestClose}>
-            Close
-          </button>
-          <button
-            type="button"
-            className="primary"
-            disabled={busy || !online}
-            onClick={base ? checkEntry : requestClose}
-          >
-            {busy ? "Checking…" : base ? "Check entry" : "Check journal"}
-          </button>
+        <div className="form-actions">
+          <Button variant="outline" onClick={requestClose}>
+            Cancel
+          </Button>
+          <ConfirmButton onClick={() => reload(latest)}>Load latest</ConfirmButton>
         </div>
+        {discardDialog}
       </div>
     );
-  }
 
-  const timeField = (
-    <label className="composer-time">
-      <span>Time</span>
-      <TimeInput {...fieldProps("time")} value={time} change={(time) => update({ time, choice: "" })} />
-      {correction("time")}
-    </label>
-  );
-  const itemFields = (i: number) => {
-    const item = items[i] ?? blankFood;
-    const name = (single: string, grouped: string) => (isGrouped ? grouped : single);
+  if (recovery)
     return (
-      <>
-        <label className="composer-food">
-          <span>Food</span>
-          <input
-            {...fieldProps("food" + i)}
-            aria-label={name("Food", `Food ${i + 1}`)}
-            required
-            autoComplete="off"
-            value={item.food}
-            onChange={(e) => setItem(i, { food: e.target.value })}
-          />
-          {correction("food" + i)}
-        </label>
-        <label className="composer-portion">
-          <span>Portion</span>
-          <input
-            {...fieldProps("portion" + i)}
-            aria-label={name("Portion", `Portion for food ${i + 1}`)}
-            autoComplete="off"
-            placeholder="Optional"
-            value={item.portion}
-            onChange={(e) => setItem(i, { portion: e.target.value })}
-          />
-          {correction("portion" + i)}
-        </label>
-        <label className="composer-kcal">
-          <span>Calories</span>
-          <input
-            {...fieldProps("kcal" + i)}
-            aria-label={name("Calories (kcal)", `Calories (kcal) for food ${i + 1}`)}
-            inputMode="decimal"
-            autoComplete="off"
-            required
-            value={item.kcal}
-            onChange={(e) => setItem(i, { kcal: e.target.value })}
-          />
-          {correction("kcal" + i)}
-        </label>
-      </>
+      <div className="food-form" id="entry-recovery" tabIndex={-1} role="region" aria-label="Save unconfirmed">
+        {error && <Notice kind="destructive">{error}</Notice>}
+        <div className="form-actions">
+          <Button variant="outline" disabled={busy} onClick={requestClose}>
+            Close
+          </Button>
+          <Button disabled={busy || !online} onClick={base ? () => void checkEntry() : requestClose}>
+            {busy ? "Checking…" : base ? "Check entry" : "Check journal"}
+          </Button>
+        </div>
+        {discardDialog}
+      </div>
     );
-  };
+
+  const field = (id: string, label: string, control: ReactNode, className = id.replace(/\d+$/, "")) => (
+    <Field className={"field-" + className} invalid={wrong(id)}>
+      <FieldLabel>{label}</FieldLabel>
+      {control}
+      <FieldError id={id + "-error"} match={wrong(id)}>
+        {errors.get(id)}
+      </FieldError>
+    </Field>
+  );
+  const timeField = field(
+    "time",
+    "Time",
+    <TimeInput value={time} change={(next) => update({ time: next, choice: "" })} />,
+  );
+  const total = items.reduce(
+    (sum, item) => sum + (decimal.test(item.kcal.trim()) ? Number(item.kcal) : 0),
+    0,
+  );
 
   return (
-    <form
-      ref={formRef}
-      id={formId}
-      className={base ? "food-composer food-composer-edit" : "food-composer"}
-      noValidate
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
+    <>
+      <form
+        ref={formRef}
+        id={base ? "food-form-" + base.id : "food-form-new"}
+        className="food-form"
+        aria-label={base ? "Edit entry" : "Add food"}
+        noValidate
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.defaultPrevented || popupOpen(event)) return;
+          event.preventDefault();
           requestClose();
-        }
-      }}
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-    >
-      {error && <Notice kind="bad">{error}</Notice>}
-      {!online && <Notice kind="warn">You’re offline. Reconnect to save.</Notice>}
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        {error && <Notice kind="destructive">{error}</Notice>}
+        {!online && <Notice kind="warning">You’re offline. Reconnect to save.</Notice>}
 
-      {isGrouped ? (
-        <>
-          <div className="composer-grid grouped-head">
-            <label>
-              <span>Entry name</span>
-              <input
-                {...fieldProps("label")}
-                required
+        {isGrouped && (
+          <div className="form-row form-head">
+            {field(
+              "label",
+              "Entry name",
+              <Input
+                id="label"
                 autoComplete="off"
-                value={label}
-                onChange={(e) => update({ label: e.target.value })}
-              />
-              {correction("label")}
-            </label>
+                placeholder={items[0].food.trim() || "Lunch"}
+                value={draft.label}
+                onChange={(event) => update({ label: event.target.value })}
+              />,
+            )}
             {timeField}
           </div>
-          <fieldset>
-            <legend className="sr">Items</legend>
-            <div className="composer-grid ingredient-head" aria-hidden="true">
-              <span>Food</span>
-              <span>Portion</span>
-              <span className="composer-kcal">Calories</span>
-            </div>
-            {items.map((_, i) => (
-              <div className="composer-grid ingredient" key={i}>
-                {itemFields(i)}
-                {items.length > 1 && (
-                  <button
-                    type="button"
-                    className="icon"
-                    aria-label={`Remove food ${i + 1}`}
-                    title="Remove"
-                    onClick={() => {
-                      update({ items: items.filter((_, j) => j !== i) });
-                      focus("food" + Math.min(i, items.length - 2));
-                    }}
-                  >
-                    <Icon name="close" />
-                  </button>
-                )}
-              </div>
-            ))}
-            <div className="composer-grid ingredient-foot">
-              <button
-                type="button"
-                className="quiet accent"
-                disabled={items.length >= 50}
-                onClick={() => {
-                  update({ items: [...items, { ...blankFood }] });
-                  focus("food" + items.length);
-                }}
-              >
-                <Icon name="add" />
-                Add item
-              </button>
-              <p className="ingredient-total">
-                Total: <b>{kcal(liveTotal)}</b> kcal
-              </p>
-            </div>
-          </fieldset>
-        </>
-      ) : (
-        <div className="composer-grid composer-single">
-          {timeField}
-          {itemFields(0)}
-        </div>
-      )}
-
-      {options.length > 1 && (
-        <label>
-          <span>This time occurs twice ({zone}). Choose one.</span>
-          <select
-            {...fieldProps("offset")}
-            required
-            value={choice}
-            onChange={(e) => update({ choice: e.target.value })}
-          >
-            <option value="">Choose an offset</option>
-            {options.map((o, i) => (
-              <option key={o} value={o}>
-                {i ? "Second" : "First"} · UTC{o.slice(-6)}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-
-      <div className={showDetails ? "composer-foot is-open" : "composer-foot"}>
-        <div className="composer-meta">
-          <button
-            type="button"
-            className="quiet meta-toggle"
-            aria-expanded={showDetails}
-            onClick={() => setShowMore(!showDetails)}
-          >
-            More options
-            <Icon name="down" />
-          </button>
-          {base && day !== original.day ? (
-            <span className="small">Moves to {pretty(day, monthDay)}</span>
-          ) : (
-            !showDetails && day !== date && <span className="small">{pretty(day, monthDay)}</span>
-          )}
-          {!showDetails && notes.trim() && <span className="small">Has a note</span>}
-        </div>
-        {showDetails && (
-          <div className="composer-extra">
-            <label>
-              <span>
-                Date <span className="small">({zone})</span>
-              </span>
-              <input
-                {...fieldProps("day")}
-                type="date"
-                max="9999-12-31"
-                required
-                value={day}
-                onChange={(e) => update({ day: e.target.value, choice: "" })}
-              />
-              {correction("day")}
-            </label>
-            <label>
-              <span>Notes</span>
-              <textarea
-                {...fieldProps("notes")}
-                rows={1}
-                placeholder="Optional"
-                value={notes}
-                onChange={(e) => update({ notes: e.target.value })}
-              />
-              {correction("notes")}
-            </label>
-          </div>
         )}
-        <div className="composer-actions">
+
+        <FieldSet aria-label={isGrouped ? "Items" : "Food"} className="form-items">
+          {items.map((item, i) => (
+            <div className="form-row" key={i}>
+              {!isGrouped && timeField}
+              {field(
+                "food" + i,
+                "Food",
+                <FoodInput
+                  id={"food" + i}
+                  label={isGrouped ? `Food ${i + 1}` : "Food"}
+                  value={item.food}
+                  foods={foods}
+                  change={(change) => setItem(i, change)}
+                />,
+              )}
+              {field(
+                "portion" + i,
+                "Portion",
+                <Input
+                  id={"portion" + i}
+                  aria-label={isGrouped ? `Portion for food ${i + 1}` : "Portion"}
+                  autoComplete="off"
+                  placeholder="Optional"
+                  value={item.portion}
+                  onChange={(event) => setItem(i, { portion: event.target.value })}
+                />,
+              )}
+              {field(
+                "kcal" + i,
+                "Calories",
+                <Input
+                  id={"kcal" + i}
+                  aria-label={isGrouped ? `Calories (kcal) for food ${i + 1}` : "Calories (kcal)"}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  required
+                  value={item.kcal}
+                  onChange={(event) => setItem(i, { kcal: event.target.value })}
+                />,
+              )}
+              {items.length > 1 && (
+                <IconButton
+                  className="form-remove"
+                  icon="x"
+                  label={`Remove food ${i + 1}`}
+                  onClick={() => {
+                    update({ items: items.filter((_, j) => j !== i) });
+                    focus("food" + Math.min(i, items.length - 2));
+                  }}
+                />
+              )}
+            </div>
+          ))}
+        </FieldSet>
+
+        {options.length > 1 && (
+          <Field className="field-offset">
+            <FieldLabel nativeLabel={false} render={<div />}>
+              This time occurs twice ({zone}). Choose one.
+            </FieldLabel>
+            <Select
+              items={options.map((value, i) => ({ value, label: `${i ? "Second" : "First"} · UTC${value.slice(-6)}` }))}
+              value={choice || null}
+              onValueChange={(next) => update({ choice: next ?? "" })}
+            >
+              <SelectTrigger id="offset">
+                <SelectValue placeholder="Choose an offset" />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((value, i) => (
+                  <SelectItem key={value} value={value}>
+                    {i ? "Second" : "First"} · UTC{value.slice(-6)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
+
+        <Collapsible open={showDetails} onOpenChange={setShowMore}>
+          <div className="form-tools">
+            <Button
+              id="add-item"
+              variant="ghost"
+              size="sm"
+              disabled={items.length >= 50}
+              onClick={() => {
+                update({ items: [...items, { ...blankFood }], grouped: true });
+                focus("food" + items.length);
+              }}
+            >
+              <Icon name="plus" />
+              Add item
+            </Button>
+            <CollapsibleTrigger render={<Button id="more-options" variant="ghost" size="sm" />}>
+              Date and notes
+              <Icon name="chevron-down" className="teddy-chevron" />
+            </CollapsibleTrigger>
+            <span className="quiet small">
+              {[
+                base && day !== original.day
+                  ? "Moves to " + pretty(day, monthDay)
+                  : !showDetails && day !== date && pretty(day, monthDay),
+                !showDetails && notes.trim() && "Has a note",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            {isGrouped && (
+              <p className="form-total">
+                Total: <strong>{kcal(total)}</strong> kcal
+              </p>
+            )}
+          </div>
+          <CollapsibleContent>
+            <div className="form-row form-details">
+              <Field className="field-day" invalid={wrong("day")}>
+                <FieldLabel htmlFor="day">Date ({zone})</FieldLabel>
+                <DatePicker
+                  id="day"
+                  value={toDate(day)}
+                  onValueChange={(next) => next && update({ day: toDay(next), choice: "" })}
+                />
+                <FieldError match={wrong("day")}>{errors.get("day")}</FieldError>
+              </Field>
+              {field(
+                "notes",
+                "Notes",
+                <Textarea
+                  id="notes"
+                  rows={1}
+                  placeholder="Optional"
+                  value={notes}
+                  onChange={(event) => update({ notes: event.target.value })}
+                />,
+              )}
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+
+        <div className="form-actions">
           {hint && (
-            <span className="small" id="entry-hint">
+            <span className="quiet small" id="entry-hint">
               {hint}
             </span>
           )}
-          <button type="button" className="quiet" disabled={busy} onClick={requestClose}>
+          <Button id="cancel-entry" variant="outline" disabled={busy} onClick={requestClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
-            className="primary"
             disabled={!online || busy || !meal || (!!base && !dirty)}
             aria-describedby={hint ? "entry-hint" : undefined}
           >
             {busy ? "Saving…" : "Save entry"}
-          </button>
+          </Button>
         </div>
-      </div>
-    </form>
+      </form>
+      {/* Outside the form, so its keys never reach the form's own handler. */}
+      {discardDialog}
+    </>
+  );
+}
+
+// Escape closes an open suggestion list, menu or calendar first.
+function popupOpen(event: KeyboardEvent<HTMLFormElement>) {
+  const target = event.target as HTMLElement;
+  return (
+    !event.currentTarget.contains(target) ||
+    (target.role === "combobox" && target.getAttribute("aria-expanded") === "true")
+  );
+}
+
+type FoodInputProps = {
+  id: string;
+  label: string;
+  value: string;
+  foods: Food[];
+  change: (change: Partial<Food>) => void;
+};
+
+function FoodInput({ id, label, value, foods, change }: FoodInputProps) {
+  return (
+    <Autocomplete
+      items={foods}
+      itemToStringValue={(food: Food) => food.food}
+      value={value}
+      limit={8}
+      onValueChange={(next, { reason }) => {
+        const picked = reason === "item-press" ? foods.find((food) => food.food === next) : undefined;
+        change(picked ?? { food: next });
+        if (picked) focus(id.replace("food", "kcal"));
+      }}
+    >
+      <AutocompleteInput id={id} aria-label={label} autoComplete="off" required />
+      <AutocompleteContent className="food-options">
+        <AutocompleteList>
+          {(food: Food) => (
+            <AutocompleteItem key={food.food} value={food}>
+              <span className="food-option">
+                {food.food} <span className="quiet">{food.portion}</span>
+              </span>
+              <span className="mono">{food.kcal}</span>
+            </AutocompleteItem>
+          )}
+        </AutocompleteList>
+      </AutocompleteContent>
+    </Autocomplete>
   );
 }
 
 // The browser's own time field follows the device's 12 or 24-hour setting.
 // Type the same 24-hour time the journal shows instead.
-function TimeInput({
-  value,
-  change,
-  ...field
-}: {
-  id: string;
-  value: string;
-  change: (time: string) => void;
-}) {
+function TimeInput({ value, change }: { value: string; change: (time: string) => void }) {
   const [text, setText] = useState(value);
   return (
-    <input
-      {...field}
+    <Input
+      id="time"
       inputMode="numeric"
       autoComplete="off"
       maxLength={5}
       placeholder="19:41"
       required
       value={value && parseTime(text) !== value ? value : text}
-      onFocus={(e) => e.currentTarget.select()}
-      onChange={(e) => {
-        setText(e.target.value);
-        change(parseTime(e.target.value));
+      onFocus={(event) => event.currentTarget.select()}
+      onChange={(event) => {
+        setText(event.target.value);
+        change(parseTime(event.target.value));
       }}
       onBlur={() => value && setText(value)}
     />
-  );
-}
-
-type DeleteProps = {
-  db: Client;
-  zone: string;
-  online: boolean;
-  entry: Entry;
-  cancel: () => void;
-  finish: (message: string, entry?: Entry, inspectDay?: string) => void;
-};
-
-export function FoodDelete({ db, zone, online, entry, cancel, finish }: DeleteProps) {
-  const [base, setBase] = useState(entry);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [recovery, setRecovery] = useState<"unconfirmed" | "conflict">();
-  const [latest, setLatest] = useState<Entry>();
-
-  const title = base.items.length === 1 ? base.items[0]!.food : base.label;
-
-  async function checkEntry() {
-    setBusy(true);
-    const current = await db.rpc("meal_get", { id: base.id });
-    if (!current.error) {
-      setLatest(current.data);
-      setError("");
-    } else if (current.status === 404) {
-      finish("This entry is no longer available.");
-    } else {
-      setError("Couldn’t load the current entry. Check your connection and try again.");
-    }
-    setBusy(false);
-  }
-
-  async function remove() {
-    if (!online || busy || recovery) return;
-    setBusy(true);
-    setError("");
-    const result = await db.rpc("meal_delete", { id: base.id, revision: base.revision });
-    if (!result.error) {
-      finish("Food deleted.");
-      return;
-    }
-    if (result.status === 409) {
-      setRecovery("conflict");
-      await checkEntry();
-    } else if (result.status === 404) {
-      finish("This entry is no longer available.");
-    } else if (!result.status || result.status >= 500) {
-      setRecovery("unconfirmed");
-      setError("We couldn’t confirm this deletion. Check the journal before trying again.");
-    } else if (result.status === 429) {
-      setError("Food not deleted. The app may be busy. Try again later.");
-    } else {
-      setError("Deletion rejected. Try again.");
-    }
-    setBusy(false);
-  }
-
-  if (latest) {
-    return (
-      <div className="food-composer stack" role="region" aria-label="Entry changed before deletion">
-        <strong>This entry changed before deletion</strong>
-        <p className="small">Review the latest entry before deciding whether to delete it.</p>
-        <Review meal={latest} zone={zone} />
-        <div className="inline-actions">
-          <button type="button" className="outline" onClick={cancel}>
-            Cancel
-          </button>
-          <ConfirmButton
-            className="primary"
-            onClick={() => {
-              setBase(latest);
-              setLatest(undefined);
-              setRecovery(undefined);
-              setError("");
-            }}
-          >
-            Review latest
-          </ConfirmButton>
-        </div>
-      </div>
-    );
-  }
-
-  if (recovery) {
-    return (
-      <div className="food-composer stack" role="region" aria-label="Deletion unconfirmed">
-        {error && <Notice kind="bad">{error}</Notice>}
-        <div className="inline-actions">
-          <button type="button" className="outline" disabled={busy} onClick={() => finish("Check the journal before trying again.")}>
-            Close
-          </button>
-          <button type="button" className="primary" disabled={busy || !online} onClick={checkEntry}>
-            {busy ? "Checking…" : "Check entry"}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className="food-composer food-confirm-bar"
-      role="region"
-      aria-label={`Delete ${title}`}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && !busy) {
-          e.preventDefault();
-          cancel();
-        }
-      }}
-    >
-      <div className="stack tight">
-        <p className="confirm-text">
-          <strong>Delete “{title}”?</strong>
-          <span className="small">
-            {stamp(base.occurred_at, zone)} · Can’t be undone.
-          </span>
-        </p>
-        {error && <Notice kind="bad">{error}</Notice>}
-        {!online && <Notice kind="warn">Reconnect to delete this entry.</Notice>}
-      </div>
-      <div className="inline-actions">
-        <button type="button" className="outline" autoFocus disabled={busy} onClick={cancel}>
-          Cancel
-        </button>
-        <ConfirmButton className="danger" disabled={!online || busy} onClick={remove}>
-          {busy ? "Deleting…" : "Delete"}
-        </ConfirmButton>
-      </div>
-    </div>
   );
 }

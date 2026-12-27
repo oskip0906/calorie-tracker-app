@@ -28,6 +28,17 @@ export function makeDraft(entry: Entry | null, date: string, zone: string): Food
   };
 }
 
+// The same foods, logged as a new entry now.
+export function repeatDraft(entry: Meal, date: string, zone: string): FoodDraft {
+  return {
+    ...makeDraft(null, date, zone),
+    label: entry.label,
+    items: entry.items.map((item) => ({ ...item, kcal: String(item.kcal) })),
+    notes: entry.notes ?? "",
+    grouped: entry.items.length > 1,
+  };
+}
+
 export function occurrences(draft: FoodDraft, entry: Entry | null, zone: string) {
   const { day, time } = draft;
   if (!day || day.length !== 10 || !time) return [];

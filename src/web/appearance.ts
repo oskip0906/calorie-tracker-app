@@ -19,7 +19,7 @@ export function useAppearance() {
   const [systemDark, setDark] = useState(media.matches);
   const dark = theme === "system" ? systemDark : theme === "dark";
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
 
   useEffect(() => {
