@@ -262,6 +262,10 @@ test("choosing the displayed date reloads newly saved foods", async (t) => {
   assert.equal(await run("document.querySelectorAll('.entry-menu').length"), 0);
   await run(`document.querySelector('#pick-date').focus()`);
   await key("Enter", 13);
+  const selectedDay = "document.querySelector('.teddy-calendar .teddy-selected button')";
+  await until(selectedDay);
+  assert.equal(await run("document.querySelectorAll('.entry-menu').length"), 0);
+  await run(selectedDay + ".click()");
   await until("document.querySelectorAll('.entry-menu').length === 1");
   assert.ok(await run("document.body.innerText.includes('Soup')"));
 });
