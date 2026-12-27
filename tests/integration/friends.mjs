@@ -197,3 +197,42 @@ export async function checkFriendLifecycle(a, b, c) {
   assert.equal((await a.post("friend_share", { ...share, proof: preview.proof })).status, 409);
   await hidden(b, id);
 }
+
+// Run against the real journal gateway before sharing, while publishing, and
+// while publication is paused. Both requests use the same initial revision.
+export async function checkMealContention(post, date, rounds = 40) {
+  const meal = (kcal) => ({
+    label: "Synthetic collision",
+    items: [{ food: "Soup", portion: "one bowl", kcal }],
+    occurred_at: date + "T12:00:00Z",
+  });
+  const result = { edited: 0, deleted: 0 };
+  const readDay = async () => {
+    const reply = await post("history", { ending: date, week: false, cursor_time: null, cursor_id: null });
+    assert.equal(reply.status, 200);
+    return (await reply.json()).total_kcal;
+  };
+  const before = await readDay();
+  for (let i = 0; i < rounds; i++) {
+    const created = await post("meal_create", { meal: meal(50) });
+    assert.equal(created.status, 200);
+    const { id, revision } = await created.json();
+    const editMeal = () => post("meal_update", { id, revision, meal: meal(60.125) });
+    const deleteMeal = () => post("meal_delete", { id, revision });
+    // Alternate the first request so a fast local connection exercises both winners.
+    const deleteFirst = i % 2 === 1;
+    const replies = await Promise.all(deleteFirst ? [deleteMeal(), editMeal()] : [editMeal(), deleteMeal()]);
+    const [edit, remove] = deleteFirst ? replies.reverse() : replies;
+    await Promise.all([edit.arrayBuffer(), remove.arrayBuffer()]);
+    const statuses = [edit.status, remove.status];
+    if (edit.status === 200) {
+      assert.deepEqual(statuses, [200, 409]);
+      result.edited++;
+    } else {
+      assert.deepEqual(statuses, [404, 200]);
+      result.deleted++;
+    }
+  }
+  assert.equal(await readDay(), before + result.edited * 60.125);
+  return result;
+}

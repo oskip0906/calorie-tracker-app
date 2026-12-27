@@ -158,6 +158,23 @@ CREATE POLICY live_day ON api.friend_days FOR SELECT TO ah_calorie_tracker
 CREATE FUNCTION api.friend_maintenance() RETURNS boolean
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS 'SELECT true';
 
+-- Hub locks the owner's profile before creating or editing a meal. Its
+-- delete path only reads the profile. Take the same lock before DELETE
+-- visits any meal, even if the first grant is still being created.
+CREATE FUNCTION api.friend_lock_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE
+    me text := auth.subject();
+BEGIN
+    IF me IS NOT NULL AND api.friend_maintenance() THEN
+        PERFORM 1 FROM api.profiles WHERE user_id = me FOR UPDATE;
+    END IF;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION api.friend_lock_delete() FROM PUBLIC;
+CREATE TRIGGER lock_delete_profile BEFORE DELETE ON api.meals
+    FOR EACH STATEMENT EXECUTE FUNCTION api.friend_lock_delete();
+
 CREATE FUNCTION api.friend_project() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
@@ -183,8 +200,7 @@ BEGIN
         UPDATE api.friend_links SET version = gen_random_uuid() WHERE id = NEW.link;
     END IF;
     IF NOT api.friend_maintenance() THEN RETURN NULL; END IF;
-    -- Fixed gateway creates/edits already hold the profile. Deletes also
-    -- acquire it here, before checking whether publication has started.
+    -- Journal writes already hold this lock, including deletes.
     SELECT timezone INTO STRICT z FROM api.profiles WHERE user_id = me FOR UPDATE;
     first_day := (statement_timestamp() AT TIME ZONE z)::date - 6;
     IF TG_TABLE_NAME = 'friend_shares' THEN
