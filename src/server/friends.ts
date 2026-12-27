@@ -43,8 +43,11 @@ const list = (audience: string) =>
   coalesce((SELECT jsonb_agg(jsonb_build_object(
       'id',CASE WHEN lo=auth.subject() THEN block_lo ELSE block_hi END,
       'name',CASE WHEN lo=auth.subject() THEN name_lo ELSE name_hi END,'phrase',phrase))
-    FROM api.friend_guards WHERE api.friend_allowed(lo,hi,$1::jsonb) AND ((lo=auth.subject() AND block_lo IS NOT NULL)
-      OR (hi=auth.subject() AND block_hi IS NOT NULL))), '[]') AS blocks`,
+    FROM (
+      SELECT * FROM api.friend_guards WHERE api.friend_allowed(lo,hi,$1::jsonb)
+        AND ((lo=auth.subject() AND block_lo IS NOT NULL) OR (hi=auth.subject() AND block_hi IS NOT NULL))
+      ORDER BY closed DESC,lo,hi LIMIT 100
+    ) blocked), '[]') AS blocks`,
     audience,
   );
 
@@ -81,12 +84,12 @@ function phrase() {
   );
 }
 
-// A local burst bound complements the durable per-account windows. Do not
-// trust arbitrary forwarded address headers or keep raw addresses in the map.
-function sourceLimit() {
+// A proxy may share one address across all users. Key the local burst
+// bound by verified identity across sessions, alongside the durable limits.
+function accountLimit() {
   const buckets = new Map<string, { until: number; count: number }>();
-  return (source: string) => {
-    const key = createHash("sha256").update(source).digest("hex");
+  return (subject: string) => {
+    const key = createHash("sha256").update(subject).digest("hex");
     const now = Date.now();
     for (const [id, item] of buckets) if (item.until <= now) buckets.delete(id);
     const bucket = buckets.get(key);
@@ -98,16 +101,9 @@ function sourceLimit() {
 }
 
 export function createFriends(config: Settings, gateway: Gateway) {
-  const admit = sourceLimit();
+  const admit = accountLimit();
   let pending = 0;
-  return async (
-    name: string,
-    payload: unknown,
-    idToken: string,
-    source: string,
-    sessionId: string,
-    subject: string,
-  ) => {
+  return async (name: string, payload: unknown, idToken: string, sessionId: string, subject: string) => {
     const access = friendAccess(config, subject);
     if (!Object.hasOwn(friends, name) || !access) return missing;
     const { audience, mode } = access;
@@ -130,7 +126,6 @@ export function createFriends(config: Settings, gateway: Gateway) {
       !["friends_list", "friend_block", "friend_invite_cancel", "friend_withdraw"].includes(name)
     )
       return missing;
-    if (["friend_invite_create", "friend_request"].includes(name) && !admit(source)) return limited;
     if (pending >= 24 && !stop && !remove && name !== "friend_block") return limited;
     if (pending >= 32) return limited;
     pending++;
@@ -175,6 +170,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
       if (profile.status !== 200) return profile;
       const { timezone } = profile.body as { timezone: string | null };
       if (!timezone) return reply(409, "profile_required");
+      if (["friend_invite_create", "friend_request"].includes(name) && !admit(subject)) return limited;
       if (name === "friends_list") {
         const [state] = await tx([list(scope)], "read");
         if (state?.rowCount !== 1) return unavailable;

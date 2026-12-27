@@ -123,6 +123,11 @@ CREATE POLICY own_action ON api.friend_actions TO ah_calorie_tracker
     USING (actor = auth.subject() AND auth.token_digest() IS NULL AND pg_trigger_depth() > 0)
     WITH CHECK (actor = auth.subject() AND auth.token_digest() IS NULL AND args IS NULL);
 
+-- A maintenance pause is a separate, additive owner migration replacing this
+-- constant. Keep reads and new grants disabled until projections are rebuilt.
+CREATE FUNCTION api.friend_maintenance() RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS 'SELECT true';
+
 -- Publication is independent of the social graph on meal writes. The only
 -- cross-owner policy path is day -> calendar -> grant -> live pair.
 CREATE TABLE api.friend_calendars (
@@ -139,7 +144,7 @@ CREATE POLICY maintain ON api.friend_days TO ah_calorie_tracker
     USING (publisher = auth.subject() AND pg_trigger_depth() > 0)
     WITH CHECK (publisher = auth.subject() AND pg_trigger_depth() > 0);
 CREATE POLICY live_calendar ON api.friend_calendars FOR SELECT TO ah_calorie_tracker
-    USING (auth.subject() IS NOT NULL AND auth.token_digest() IS NULL AND
+    USING (auth.subject() IS NOT NULL AND auth.token_digest() IS NULL AND api.friend_maintenance() AND
         (publisher = auth.subject() OR EXISTS (
             SELECT FROM api.friend_shares s JOIN api.friend_links l ON l.id = s.link
             JOIN api.friend_guards g USING (lo,hi)
@@ -152,11 +157,6 @@ CREATE POLICY live_day ON api.friend_days FOR SELECT TO ah_calorie_tracker
         AND friend_days.local_day BETWEEN (statement_timestamp() AT TIME ZONE c.zone)::date - 6
                                      AND (statement_timestamp() AT TIME ZONE c.zone)::date
     ));
-
--- A maintenance pause is a separate, additive owner migration replacing this
--- constant. Keep reads and new grants disabled until projections are rebuilt.
-CREATE FUNCTION api.friend_maintenance() RETURNS boolean
-LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS 'SELECT true';
 
 -- Hub locks the owner's profile before creating or editing a meal. Its
 -- delete path only reads the profile. Take the same lock before DELETE
@@ -199,7 +199,12 @@ BEGIN
         END IF;
         UPDATE api.friend_links SET version = gen_random_uuid() WHERE id = NEW.link;
     END IF;
-    IF NOT api.friend_maintenance() THEN RETURN NULL; END IF;
+    IF NOT api.friend_maintenance() THEN
+        -- A skipped journal or zone change invalidates the entire publication.
+        -- Cascading the days prevents a later resume from serving stale sums.
+        DELETE FROM api.friend_calendars WHERE publisher = me;
+        RETURN NULL;
+    END IF;
     -- Journal writes already hold this lock, including deletes.
     SELECT timezone INTO STRICT z FROM api.profiles WHERE user_id = me FOR UPDATE;
     first_day := (statement_timestamp() AT TIME ZONE z)::date - 6;

@@ -10,7 +10,7 @@ const id = randomUUID();
 const mutation = { id, version: randomUUID(), operation_id: randomUUID() };
 const week = Array.from({ length: 7 }, (_, i) => ({ date: "2026-03-0" + (i + 1), kcal: i ? 0 : null }));
 const config = { SESSION_KEY: "fixture", GATEWAY_ORIGIN: "https://gateway.invalid", FRIENDS_MODE: "on" };
-const call = (api, name, input) => api(name, input, "fixture", "loopback", "session");
+const call = (api, name, input) => api(name, input, "fixture", "session", "a");
 const rows = (data) => ({
   command: "SELECT",
   rowCount: data.length,
@@ -180,10 +180,35 @@ test("pilot requires the exact verified issuer and subject and a valid server ro
     Array(101).fill(a).concat(b).join(","),
   ]) {
     const api = createFriends({ ...pilot, FRIENDS_PILOT_HASHES: roster }, never);
-    assert.equal((await api("friends_list", {}, "fixture", "loopback", "session", "a")).status, 404);
+    assert.equal((await api("friends_list", {}, "fixture", "session", "a")).status, 404);
   }
   assert.equal(friendAccess({ ...pilot, OIDC_ISSUER: issuer + "/other" }, "a"), undefined);
   assert.equal(friendAccess(pilot, "c"), undefined);
   assert.equal(friendAccess(pilot, "a").mode, "on");
   assert.deepEqual(friendAccess(pilot, "b").audience, [a, b].sort());
+});
+
+test("invitation bursts are isolated by account across sessions and never limit removal", async (t) => {
+  const { api } = adapter(t, ({ mode }) =>
+    mode === "delete"
+      ? [
+          rows([{}]),
+          rows([{ version: mutation.version }]),
+          rows([{}]),
+          { command: "DELETE", rowCount: 1, rows: [], fields: [] },
+        ]
+      : [{ command: "INSERT", rowCount: 1, rows: [], fields: [] }],
+  );
+  const request = (user, session) =>
+    api(
+      "friend_request",
+      { code: "X".repeat(32), name: "Maya", operation_id: randomUUID() },
+      "fixture",
+      session,
+      user,
+    );
+  for (let i = 0; i < 30; i++) assert.equal((await request("a", String(i))).status, 200);
+  assert.equal((await request("a", "another-session")).status, 429);
+  assert.equal((await request("b", "other-user")).status, 200);
+  assert.equal((await call(api, "friend_remove", mutation)).status, 200);
 });

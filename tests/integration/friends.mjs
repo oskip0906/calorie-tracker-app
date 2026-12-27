@@ -236,3 +236,71 @@ export async function checkMealContention(post, date, rounds = 40) {
   assert.equal(await readDay(), before + result.edited * 60.125);
   return result;
 }
+
+// A has shared with B. A separate incoming request lets B test Decline.
+export async function checkFriendKeyboard(origin, viewer, width) {
+  assert.equal(new URL(origin).hostname, "127.0.0.1");
+  const cleanup = [];
+  try {
+    const { send, run, until, size, key } = await chrome({ after: (fn) => cleanup.push(fn) });
+    for (const pair of viewer.headers.Cookie.split("; ")) {
+      const [name, value] = pair.split("=");
+      await send("Network.setCookie", { url: origin, name, value, httpOnly: true });
+    }
+    await size(width, 800);
+    await send("Page.navigate", { url: origin + "/#friends" });
+    const active = "document.activeElement";
+    const onButton = (text) =>
+      active + ".matches('button') && " + active + ".textContent.trim()===" + JSON.stringify(text);
+    async function enter(condition) {
+      for (let i = 0; i < 24; i++) {
+        if (await run("!!(" + condition + ")")) return key("Enter", 13);
+        await key("Tab", 9);
+      }
+      assert.fail("Could not tab to " + condition);
+    }
+    async function result(text) {
+      await until(
+        "document.querySelector('button.friend-row:not(:disabled)') && !document.querySelector('.friend-dialog')",
+      );
+      await until(
+        active +
+          ".matches('[role=status]') && " +
+          active +
+          ".textContent.includes(" +
+          JSON.stringify(text) +
+          ")",
+      );
+    }
+    await until("document.querySelector('button.friend-row')");
+    await enter(onButton("Review"));
+    await until("document.querySelector('.friend-dialog')");
+    await enter(onButton("Decline"));
+    await result("Request closed.");
+    await enter(active + ".matches('button.friend-row')");
+    await until(active + ".id==='friend-detail'");
+    await enter(onButton("View history"));
+    await until("document.querySelectorAll('.shared-week tbody tr').length===7");
+    await until(active + ".matches('[role=region]') && " + active + ".querySelector('.shared-week')");
+    await enter(onButton("Share my week"));
+    await until(onButton("Cancel"));
+    await key("Escape", 27);
+    await until(onButton("Share my week"));
+    await key("Enter", 13);
+    await until(onButton("Cancel"));
+    await until("document.querySelector('.friend-dialog .teddy-dialog-footer button:last-child:enabled')");
+    await enter(onButton("Share with Maya"));
+    await result("Your week is shared.");
+    await enter(onButton("Stop sharing"));
+    await result("Sharing stopped.");
+    await enter(onButton("Back to friends"));
+    await until(active + ".matches('button.friend-row')");
+    await key("Enter", 13);
+    await until(active + ".id==='friend-detail'");
+    await run("history.back()");
+    await until(active + ".matches('button.friend-row')");
+    assert.equal(await run("location.hash"), "#friends");
+  } finally {
+    for (const close of cleanup) await close();
+  }
+}

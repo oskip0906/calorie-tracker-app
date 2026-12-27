@@ -36,12 +36,14 @@ const status = (f: Friend) =>
 
 function FriendDialog({
   title,
+  preview,
   cancel,
   busy,
   actions,
   children,
 }: {
   title: string;
+  preview: boolean;
   cancel: () => void;
   busy: boolean;
   actions: ReactNode;
@@ -58,6 +60,7 @@ function FriendDialog({
       <DialogContent
         className="friend-dialog"
         showClose={!busy}
+        finalFocus={preview ? () => document.getElementById("friend-share") : undefined}
         initialFocus={() => document.querySelector<HTMLInputElement>(".friend-dialog input") ?? first.current}
       >
         <DialogHeader>
@@ -115,7 +118,10 @@ function History({ db, peer, lost }: { db: Client; peer: Friend; lost: () => voi
   const [days, setDays] = useState<FriendPreview["days"]>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const region = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    // Keep focus on the same region across loading, retries and timed refreshes.
+    region.current?.focus();
     const controller = new AbortController();
     let timer: number;
     async function refresh() {
@@ -140,21 +146,23 @@ function History({ db, peer, lost }: { db: Client; peer: Friend; lost: () => voi
       clearTimeout(timer);
     };
   }, [db, peer.id, retry, lost]);
-  if (failed)
-    return (
-      <Notice kind="warning">
-        Couldn’t verify access.{" "}
-        <Button variant="link" onClick={() => setRetry((n) => n + 1)}>
-          Retry
-        </Button>
-      </Notice>
-    );
-  return days ? (
-    <Week days={days} title={peer.name + "’s last 7 days · Their local dates"} />
-  ) : (
-    <p role="status" aria-busy="true">
-      Checking access…
-    </p>
+  return (
+    <div role="region" aria-label={peer.name + "’s shared week"} tabIndex={-1} ref={region}>
+      {failed ? (
+        <Notice kind="warning">
+          Couldn’t verify access.{" "}
+          <Button variant="link" onClick={() => setRetry((n) => n + 1)}>
+            Retry
+          </Button>
+        </Notice>
+      ) : days ? (
+        <Week days={days} title={peer.name + "’s last 7 days · Their local dates"} />
+      ) : (
+        <p role="status" aria-busy="true">
+          Checking access…
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -201,10 +209,20 @@ export default function Friends({ db, online, selected, select }: Props) {
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const sending = useRef(false);
+  const feedback = useRef<HTMLDivElement>(null);
   const position = useRef<{ id: string; scroll: number } | null>(null);
   const peer = data?.friends.find((f) => f.id === selected);
   const enabled = db.friendsMode === "on";
   const available = online && visible;
+  // The list unmounts while a write is reconciled. Give the result a stable
+  // target instead of focusing a disappearing or newly destructive button.
+  useLayoutEffect(() => {
+    if (!message || busy || dialog) return;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) feedback.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [message, busy, dialog]);
   const cancel = () => {
     setDialog(undefined);
     setName("");
@@ -440,7 +458,9 @@ export default function Friends({ db, online, selected, select }: Props) {
       {!enabled && (
         <Notice kind="warning">Sharing is paused. You can still stop sharing, remove or block.</Notice>
       )}
-      <div role="status">{message && <Notice>{message}</Notice>}</div>
+      <div role="status" ref={feedback} tabIndex={-1}>
+        {message && <Notice>{message}</Notice>}
+      </div>
       {available && failed && (
         <Notice kind="warning">
           Couldn’t load friends.{" "}
@@ -615,7 +635,12 @@ export default function Friends({ db, online, selected, select }: Props) {
                     </Button>
                   ) : (
                     enabled && (
-                      <Button variant="default" disabled={busy} onClick={() => preview(peer)}>
+                      <Button
+                        id="friend-share"
+                        variant="default"
+                        disabled={busy}
+                        onClick={() => preview(peer)}
+                      >
                         Share my week
                       </Button>
                     )
@@ -659,6 +684,7 @@ export default function Friends({ db, online, selected, select }: Props) {
       {dialog && available && (
         <FriendDialog
           title={titles[dialog.kind]}
+          preview={dialog.kind === "share"}
           cancel={cancel}
           busy={busy}
           actions={
