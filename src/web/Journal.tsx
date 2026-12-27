@@ -189,11 +189,17 @@ export function Journal({ db, initialZone, online, appearance }: Props) {
     setBusy(true);
     setRoute(next);
     announce("");
-    if (next.view !== view) {
-      window.scrollTo(0, 0);
-      focus("heading");
-    }
   }
+
+  // Move to the new page's heading as it appears. A frame later could take
+  // focus from a field the person has already chosen.
+  const shownView = useRef(view);
+  useLayoutEffect(() => {
+    if (shownView.current === view) return;
+    shownView.current = view;
+    window.scrollTo(0, 0);
+    document.getElementById("heading")?.focus({ preventScroll: true });
+  }, [view]);
 
   // Ask before a link, a date or the browser's Back button drops a draft.
   function leave(proceed: () => void) {
