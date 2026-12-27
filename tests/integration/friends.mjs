@@ -24,7 +24,7 @@ export async function checkFriendScreen(origin, viewer, options = {}) {
     await size(320, 740);
     await send("Page.navigate", { url: origin + "/#friends" });
     const button = (text) =>
-      `Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()===${JSON.stringify(text)} && !b.disabled)`;
+      `Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(text)} && !b.disabled)`;
     const press = async (text) => {
       await until(button(text));
       await run(button(text) + ".click()");
@@ -41,37 +41,87 @@ export async function checkFriendScreen(origin, viewer, options = {}) {
       "Agents",
       "Settings",
     ]);
-    await screen("friends-list-320");
-    await run("document.querySelector('button.friend-row').click()");
-    await press("View history");
-    await until("document.querySelectorAll('.shared-week tbody tr').length===7");
-    assert.equal(await run("location.hash"), "#friends");
-    assert.equal(await run("document.querySelectorAll('table button, table a').length"), 0);
-    assert.match(await run("document.querySelector('table').innerText"), /Today so far/);
-    for (const width of [320, 390, 768, 1280]) {
-      await size(width, 800);
-      await screen("friend-week-" + width);
+    for (const theme of ["light", "dark"]) {
+      if ((await run("document.documentElement.classList.contains('dark')")) !== (theme === "dark"))
+        await run("document.querySelector('#theme').click()");
+      await until("document.documentElement.classList.contains('dark')===" + (theme === "dark"));
+      for (const width of [320, 390, 720, 768, 1280]) {
+        const label = width + "-" + theme;
+        await size(width, 800);
+        await until("document.querySelector('.teddy-" + (width < 720 ? "tab-bar" : "top-bar-nav") + "')");
+        await run("document.querySelector('#nav-settings').click()");
+        await until("document.querySelector('#nav-settings[aria-current]')");
+        await run("document.querySelector('#nav-friends').click()");
+        await until(
+          "document.querySelector('#nav-friends[aria-current]') && document.querySelector('button.friend-row')",
+        );
+        await run("document.fonts.ready.then(() => true)");
+        assert.equal(
+          await run("document.querySelector('nav').scrollWidth <= document.querySelector('nav').clientWidth"),
+          true,
+          label + " navigation",
+        );
+        await screen("friends-list-" + label);
+        await run("document.querySelector('button.friend-row').click()");
+        await press("View history");
+        await until("document.querySelectorAll('.shared-week tbody tr').length===7");
+        assert.equal(await run("location.hash"), "#friends");
+        assert.equal(await run("document.querySelectorAll('table button, table a').length"), 0);
+        assert.match(await run("document.querySelector('table').innerText"), /Today so far/);
+        await screen("friend-week-" + label);
+        if (width === 320) {
+          await run(`for (const [name, size] of Object.entries({xs:24, sm:28, base:30}))
+            document.documentElement.style.setProperty('--text-'+name,size+'px')`);
+          assert.equal(
+            await run("getComputedStyle(document.querySelector('.shared-week')).fontSize"),
+            "28px",
+          );
+          await screen("friend-large-text-" + theme);
+          await run(
+            "for (const name of ['xs','sm','base']) document.documentElement.style.removeProperty('--text-'+name)",
+          );
+          await run("window.dispatchEvent(new Event('offline'))");
+          await until("!document.querySelector('table')");
+          await run("window.dispatchEvent(new Event('online'))");
+          await until(button("View history"));
+          assert.equal(await run("document.querySelector('table')===null"), true);
+          await press("Share my week");
+          await until("document.querySelectorAll('.friend-dialog table tbody tr').length===7");
+          await screen("friend-consent-" + theme);
+          await press("Cancel");
+        }
+        await press("Back to friends");
+        await until("document.activeElement?.matches('button.friend-row')");
+        if (width === 320) {
+          await press("Enter code");
+          await until("document.querySelector('.friend-dialog input')");
+          await screen("friend-enter-code-" + theme);
+          await press("Cancel");
+        }
+      }
     }
-    await size(320, 740);
-    await run("document.documentElement.style.fontSize='200%'");
-    await screen("friend-large-text");
-    await run("document.documentElement.style.fontSize=''");
-    await run("window.dispatchEvent(new Event('offline'))");
-    await until("!document.querySelector('table')");
-    await run("window.dispatchEvent(new Event('online'))");
-    await until(button("View history"));
-    assert.equal(await run("document.querySelector('table')===null"), true);
-    await press("Share my week");
-    await until("document.querySelectorAll('dialog table tbody tr').length===7");
-    await screen("friend-consent");
-    await press("Cancel");
-    await press("Back to friends");
-    await until("document.activeElement?.matches('button.friend-row')");
     assert.equal(await run("window.personalReads"), 0);
-    await press("Enter code");
-    await until("document.querySelector('dialog input')");
-    await screen("friend-enter-code");
-    await press("Cancel");
+    if (options.excludeViewer) {
+      await run("document.querySelector('button.friend-row').click()");
+      await press("View history");
+      await until("document.querySelector('.shared-week')");
+      await options.excludeViewer();
+      // Let the real browser timer and session revalidation run against Hub.
+      const elapsed = await run(`new Promise(resolve => {
+        const start = performance.now();
+        const timer = setInterval(() => {
+          if (!document.querySelector('.shared-week') || performance.now() - start > 16000) {
+            clearInterval(timer);
+            resolve(performance.now() - start);
+          }
+        }, 50);
+      })`);
+      assert.ok(elapsed < 16000);
+      await until("document.body.innerText.includes('This history is no longer available.')");
+      await send("Page.reload");
+      await until("document.querySelector('#nav-journal[aria-current]')");
+      assert.equal(await run("document.querySelector('#nav-friends, .shared-week')"), null);
+    }
   } finally {
     for (const close of cleanup) await close();
   }

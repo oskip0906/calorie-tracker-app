@@ -37,7 +37,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
   app.use((_req, res, next) => {
     res.set({
       "Content-Security-Policy":
-        "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "default-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
@@ -73,7 +73,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
     const name = req.params.name;
     const call = (token: string) =>
       Object.hasOwn(friends, name)
-        ? social(name, req.body, token, req.socket.remoteAddress ?? "", identity.sessionId)
+        ? social(name, req.body, token, req.socket.remoteAddress ?? "", identity.sessionId, identity.subject)
         : oauth.browserCall(name, req.body, token);
     let result = await call(identity.idToken);
     if (result.status === 401) {

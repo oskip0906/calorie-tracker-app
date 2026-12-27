@@ -242,6 +242,19 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     FROM calendar CROSS JOIN generate_series(0,6) i LEFT JOIN totals ON d = today-i
 $$;
 
+-- The browser adapter supplies a server-only audience per transaction.
+-- Pair checks run on the locked row, including pending decisions and blocks.
+CREATE FUNCTION api.friend_allowed(a text, b text, audience jsonb) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+    SELECT CASE WHEN audience = '"all"'::jsonb THEN true
+        WHEN jsonb_typeof(audience) = 'array' THEN
+            audience ? encode(sha256(convert_to(a,'UTF8')),'hex') AND
+            audience ? encode(sha256(convert_to(b,'UTF8')),'hex')
+        ELSE false END
+$$;
+REVOKE ALL ON FUNCTION api.friend_allowed(text,text,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.friend_allowed(text,text,jsonb) TO ah_calorie_tracker;
+
 CREATE FUNCTION api.friend_act() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
@@ -258,7 +271,8 @@ DECLARE
     n integer;
     z text;
 BEGIN
-    IF me IS NULL OR auth.token_digest() IS NOT NULL OR NEW.actor IS DISTINCT FROM me THEN
+    IF me IS NULL OR auth.token_digest() IS NOT NULL OR NEW.actor IS DISTINCT FROM me
+        OR NOT api.friend_allowed(me,me,a->'audience') THEN
         RAISE insufficient_privilege;
     END IF;
     -- Serialize sparse graph mutations, including opposite first requests.
@@ -307,10 +321,12 @@ BEGIN
             name_hi = CASE WHEN hi <> me THEN name_hi END,
             phrase = CASE WHEN (lo = me AND block_hi IS NOT NULL) OR (hi = me AND block_lo IS NOT NULL) THEN phrase END,
             closed = clock_timestamp()
-        WHERE (lo = me AND block_lo = target) OR (hi = me AND block_hi = target);
+        WHERE ((lo = me AND block_lo = target) OR (hi = me AND block_hi = target))
+            AND api.friend_allowed(lo,hi,a->'audience');
         IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
     ELSIF NEW.kind IN ('start','block') THEN
-        SELECT * INTO pair FROM api.friend_links WHERE id = target FOR UPDATE;
+        SELECT * INTO pair FROM api.friend_links WHERE id = target
+            AND api.friend_allowed(lo,hi,a->'audience') FOR UPDATE;
         IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
         IF pair.version IS DISTINCT FROM (a->>'version')::uuid THEN RAISE unique_violation; END IF;
         IF NEW.kind = 'start' THEN
@@ -327,7 +343,7 @@ BEGIN
     ELSIF NEW.kind IN ('accept','decline','reject_block') THEN
         SELECT * INTO inv FROM api.friend_invites WHERE issuer = me;
         SELECT * INTO req FROM api.friend_requests WHERE digest = inv.digest AND receipt = target
-            AND NOT withdrawn AND claimant <> me;
+            AND NOT withdrawn AND claimant <> me AND api.friend_allowed(me,claimant,a->'audience');
         IF NOT FOUND OR inv.expires <= clock_timestamp() THEN RAISE insufficient_privilege; END IF;
         peer := req.claimant;
         left_id := least(me,peer);

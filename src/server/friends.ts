@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID } from "node
 import { z } from "zod";
 import { friends, type FriendOperation } from "../shared/friends.js";
 import { inputLimit, readJson } from "../shared/http.js";
+import { friendAccess } from "./friendAccess.js";
 import type { Settings } from "./config.js";
 import type { createGatewayClient } from "./gateway.js";
 
@@ -26,26 +27,38 @@ class Refused extends Error {
   }
 }
 
-const list = stmt(`SELECT
+const list = (audience: string) =>
+  stmt(
+    `SELECT
   (SELECT jsonb_build_object('id',id,'expires_at',expires) FROM api.friend_invites
      WHERE expires > clock_timestamp()) AS invite,
   coalesce((SELECT jsonb_agg(jsonb_build_object('id',receipt,'name',alias,'phrase',phrase))
-    FROM api.friend_requests), '[]') AS requests,
+    FROM api.friend_requests WHERE api.friend_allowed(auth.subject(),claimant,$1::jsonb)), '[]') AS requests,
   coalesce((SELECT jsonb_agg(jsonb_build_object(
       'id',l.id,'version',l.version,'name',CASE WHEN l.lo=auth.subject() THEN l.name_hi ELSE l.name_lo END,
       'phrase',l.phrase,
       'outgoing',EXISTS(SELECT FROM api.friend_shares WHERE link=l.id AND giver=auth.subject()),
       'incoming',EXISTS(SELECT FROM api.friend_shares WHERE link=l.id AND giver<>auth.subject())
-    ) ORDER BY l.id) FROM api.friend_links l), '[]') AS friends,
+    ) ORDER BY l.id) FROM api.friend_links l WHERE api.friend_allowed(l.lo,l.hi,$1::jsonb)), '[]') AS friends,
   coalesce((SELECT jsonb_agg(jsonb_build_object(
       'id',CASE WHEN lo=auth.subject() THEN block_lo ELSE block_hi END,
       'name',CASE WHEN lo=auth.subject() THEN name_lo ELSE name_hi END,'phrase',phrase))
-    FROM api.friend_guards WHERE (lo=auth.subject() AND block_lo IS NOT NULL)
-      OR (hi=auth.subject() AND block_hi IS NOT NULL)), '[]') AS blocks`);
+    FROM api.friend_guards WHERE api.friend_allowed(lo,hi,$1::jsonb) AND ((lo=auth.subject() AND block_lo IS NOT NULL)
+      OR (hi=auth.subject() AND block_hi IS NOT NULL))), '[]') AS blocks`,
+    audience,
+  );
 
-const history = (id: string) => [
-  stmt("SELECT 1 AS admitted FROM api.friend_links WHERE id=$1 FOR SHARE", id),
-  stmt("SELECT 1 AS admitted FROM api.friend_shares WHERE link=$1 AND giver<>auth.subject() FOR SHARE", id),
+const history = (id: string, audience: string) => [
+  stmt(
+    "SELECT 1 AS admitted FROM api.friend_links WHERE id=$1 AND api.friend_allowed(lo,hi,$2::jsonb) FOR SHARE",
+    id,
+    audience,
+  ),
+  stmt(
+    "SELECT 1 AS admitted FROM api.friend_shares WHERE link=$1 AND giver<>auth.subject() AND api.friend_allowed(auth.subject(),giver,$2::jsonb) FOR SHARE",
+    id,
+    audience,
+  ),
   stmt(
     `SELECT (p.today-i)::text AS date,round(d.kcal)::float8 AS kcal
     FROM api.friend_links l JOIN api.friend_guards g USING(lo,hi)
@@ -54,8 +67,9 @@ const history = (id: string) => [
     CROSS JOIN generate_series(6,0,-1) i
     LEFT JOIN api.friend_days d ON d.publisher=s.giver AND d.local_day=p.today-i
     WHERE l.id=$1 AND s.giver<>auth.subject() AND g.block_lo IS NULL AND g.block_hi IS NULL
-      AND api.friend_maintenance() ORDER BY i DESC`,
+      AND api.friend_allowed(l.lo,l.hi,$2::jsonb) AND api.friend_maintenance() ORDER BY i DESC`,
     id,
+    audience,
   ),
 ];
 
@@ -86,9 +100,23 @@ function sourceLimit() {
 export function createFriends(config: Settings, gateway: Gateway) {
   const admit = sourceLimit();
   let pending = 0;
-  return async (name: string, payload: unknown, idToken: string, source: string, sessionId: string) => {
-    if (!Object.hasOwn(friends, name) || !["on", "revoke"].includes(config.FRIENDS_MODE ?? ""))
-      return missing;
+  return async (
+    name: string,
+    payload: unknown,
+    idToken: string,
+    source: string,
+    sessionId: string,
+    subject: string,
+  ) => {
+    const access = friendAccess(config, subject);
+    if (!Object.hasOwn(friends, name) || !access) return missing;
+    const { audience, mode } = access;
+    const scope = JSON.stringify(audience);
+    // Bind blind one-use claims to the same pilot roster as their issuer.
+    const digest = (code: string) =>
+      createHash("sha256")
+        .update(audience === "all" ? code : JSON.stringify(["pilot", audience, code]))
+        .digest("hex");
     const operation = friends[name as FriendOperation];
     const parsed = operation.input.safeParse(payload);
     if (!parsed.success) return reply(400, "invalid");
@@ -96,7 +124,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
     const stop = "on" in input && !input.on;
     const remove = name === "friend_remove";
     if (
-      config.FRIENDS_MODE === "revoke" &&
+      mode === "revoke" &&
       !stop &&
       !remove &&
       !["friends_list", "friend_block", "friend_invite_cancel", "friend_withdraw"].includes(name)
@@ -148,7 +176,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
       const { timezone } = profile.body as { timezone: string | null };
       if (!timezone) return reply(409, "profile_required");
       if (name === "friends_list") {
-        const [state] = await tx([list], "read");
+        const [state] = await tx([list(scope)], "read");
         if (state?.rowCount !== 1) return unavailable;
         const data = friends.friends_list.output.parse(state.rows[0]);
         // These cleanup statements have their own owner-only DELETE
@@ -168,7 +196,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
         return ok(data);
       }
       if (name === "friend_history" && "id" in input) {
-        const [pair, grant, week] = await tx(history(input.id));
+        const [pair, grant, week] = await tx(history(input.id, scope));
         if (!pair?.rowCount || !grant?.rowCount || !week?.rowCount) return missing;
         return ok({ days: week.rows });
       }
@@ -179,7 +207,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
             "INSERT INTO api.friend_actions(op,kind,args) VALUES($1,$2,$3::jsonb)",
             input.operation_id,
             kind,
-            JSON.stringify(args),
+            JSON.stringify({ ...args, audience }),
           ),
         ]);
         if (write?.rowCount !== 1) throw Error();
@@ -193,7 +221,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
           name: input.name,
           replace: input.replace,
           expires_at,
-          digest: createHash("sha256").update(code).digest("hex"),
+          digest: digest(code),
         });
         return ok({ code, id, expires_at });
       }
@@ -202,7 +230,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
         await action("request", {
           ...receipt,
           name: input.name,
-          digest: createHash("sha256").update(input.code).digest("hex"),
+          digest: digest(input.code),
         });
         return ok(receipt);
       }
@@ -214,16 +242,26 @@ export function createFriends(config: Settings, gateway: Gateway) {
         const [, pair, , changed] = await tx(
           [
             stmt("SELECT pg_advisory_xact_lock(693003)"),
-            stmt("SELECT version FROM api.friend_links WHERE id=$1 FOR UPDATE", id),
+            stmt(
+              "SELECT version FROM api.friend_links WHERE id=$1 AND api.friend_allowed(lo,hi,$2::jsonb) FOR UPDATE",
+              id,
+              scope,
+            ),
             stmt("SELECT 1 FROM api.profiles FOR UPDATE"),
             stop
               ? stmt(
                   `DELETE FROM api.friend_shares WHERE link=$1 AND giver=auth.subject()
-              AND EXISTS(SELECT FROM api.friend_links WHERE id=$1 AND version=$2)`,
+              AND EXISTS(SELECT FROM api.friend_links WHERE id=$1 AND version=$2 AND api.friend_allowed(lo,hi,$3::jsonb))`,
                   id,
                   input.version,
+                  scope,
                 )
-              : stmt("DELETE FROM api.friend_links WHERE id=$1 AND version=$2", id, input.version),
+              : stmt(
+                  "DELETE FROM api.friend_links WHERE id=$1 AND version=$2 AND api.friend_allowed(lo,hi,$3::jsonb)",
+                  id,
+                  input.version,
+                  scope,
+                ),
           ],
           "delete",
         );
@@ -236,8 +274,9 @@ export function createFriends(config: Settings, gateway: Gateway) {
           [
             stmt(
               `SELECT version,api.friend_preview() AS days
-          FROM api.friend_links WHERE id=$1 AND api.friend_maintenance()`,
+          FROM api.friend_links WHERE id=$1 AND api.friend_allowed(lo,hi,$2::jsonb) AND api.friend_maintenance()`,
               id,
+              scope,
             ),
           ],
           "read",
@@ -247,7 +286,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
           .strictObject({ version: z.uuid(), days: friends.friend_history.output.shape.days })
           .parse(view.rows[0]);
         const proof = createHmac("sha256", config.SESSION_KEY)
-          .update(JSON.stringify(["friend", sessionId, id, version, timezone, days]))
+          .update(JSON.stringify(["friend", scope, sessionId, id, version, timezone, days]))
           .digest("hex");
         if (name === "friend_preview") return ok({ days, proof });
         if (!("proof" in input) || proof !== input.proof || input.version !== version) return stale;

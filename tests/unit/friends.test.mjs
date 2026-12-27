@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { friendName, friends } from "../../dist/shared/friends.js";
 import { agent, browser, gatewayBrowser } from "../../dist/shared/operations.js";
+import { friendAccess } from "../../dist/server/friendAccess.js";
 import { createFriends } from "../../dist/server/friends.js";
 
 const id = randomUUID();
@@ -79,7 +80,7 @@ test("history requires both locks and exactly seven consecutive strict rows", as
   assert.equal(calls[0].mode, "default");
   for (const statement of calls[0].statements.slice(0, 2)) {
     assert.match(statement.sql, /FOR SHARE/);
-    assert.deepEqual(statement.params, [id]);
+    assert.deepEqual(statement.params, [id, '"all"']);
     assert.ok(!statement.sql.includes(id));
   }
   for (const data of [
@@ -134,7 +135,7 @@ test("revoke mode denies new shares and history while retaining delete-only oper
   for (const tx of calls) {
     assert.equal(tx.mode, "delete");
     for (const { sql } of tx.statements) assert.match(sql, /^(DELETE|SELECT) /);
-    assert.deepEqual(tx.statements.at(-1).params, [id, mutation.version]);
+    assert.deepEqual(tx.statements.at(-1).params, [id, mutation.version, '"all"']);
   }
 });
 
@@ -146,7 +147,7 @@ test("a capped block reports partial removal explicitly and keeps the delete bou
     if (++count === 1) return Response.json({ error: "rate_limited" }, { status: 429 });
     assert.equal(tx.mode, "delete");
     assert.match(tx.statements.at(-1).sql, /DELETE FROM api.friend_links/);
-    assert.deepEqual(tx.statements.at(-1).params, [id, mutation.version]);
+    assert.deepEqual(tx.statements.at(-1).params, [id, mutation.version, '"all"']);
     return Response.json({
       results: [
         rows([{}]),
@@ -158,4 +159,31 @@ test("a capped block reports partial removal explicitly and keeps the delete bou
   });
   assert.deepEqual(await call(api, "friend_block", mutation), { status: 409, body: { error: "removed" } });
   assert.equal(count, 2);
+});
+
+test("pilot requires the exact verified issuer and subject and a valid server roster", async () => {
+  const issuer = "https://issuer.invalid";
+  const digest = (sub) =>
+    createHash("sha256")
+      .update(JSON.stringify([issuer, sub]))
+      .digest("hex");
+  const a = digest("a"),
+    b = digest("b");
+  const pilot = { ...config, OIDC_ISSUER: issuer, FRIENDS_MODE: "pilot", FRIENDS_PILOT_HASHES: b + "," + a };
+  const never = async () => assert.fail("unexpected profile read");
+  for (const roster of [
+    undefined,
+    "",
+    a,
+    a + "," + a,
+    a + "," + b + ",invalid",
+    Array(101).fill(a).concat(b).join(","),
+  ]) {
+    const api = createFriends({ ...pilot, FRIENDS_PILOT_HASHES: roster }, never);
+    assert.equal((await api("friends_list", {}, "fixture", "loopback", "session", "a")).status, 404);
+  }
+  assert.equal(friendAccess({ ...pilot, OIDC_ISSUER: issuer + "/other" }, "a"), undefined);
+  assert.equal(friendAccess(pilot, "c"), undefined);
+  assert.equal(friendAccess(pilot, "a").mode, "on");
+  assert.deepEqual(friendAccess(pilot, "b").audience, [a, b].sort());
 });

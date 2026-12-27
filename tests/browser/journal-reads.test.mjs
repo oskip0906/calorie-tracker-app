@@ -30,7 +30,7 @@ async function openJournal(t, source = "", prepare) {
 }
 
 const ready = "document.querySelector('#daily-goal:enabled')";
-const table = "document.querySelector('table')";
+const table = "document.querySelector('.week-days')";
 const go = (run, view) => run(`document.querySelector('#nav-${view}').click()`);
 
 test("revisiting the day and week reuses recent reads and keeps the original poll deadline", async (t) => {
@@ -82,8 +82,8 @@ const holdGoal = `
 
 for (const [state, kcal, expected] of [
   ["set", 2200, "2,100 kcal left"],
-  ["unset", null, "Set a goal to see"],
-  ["warning", 200, "50% of daily goal reached"],
+  ["unset", null, "Set daily goal"],
+  ["half used", 200, "100 kcal left"],
 ]) {
   test(`mobile meal controls stay usable and stationary while the goal loads (${state})`, async (t) => {
     const { run, until } = await openJournal(t, holdGoal, async (page, db) => {
@@ -99,15 +99,15 @@ for (const [state, kcal, expected] of [
       });
     });
     const positions = () =>
-      run(`["#add:enabled", ".meal summary", ".meal footer button:enabled"]
+      run(`["#add:enabled", ".entry-time", ".entry-menu:enabled"]
         .map(selector => document.querySelector(selector).getBoundingClientRect().top)`);
     await until("window.release && document.querySelector('#add:enabled')");
-    assert.equal(await run("document.body.innerText.includes('Daily goal unavailable')"), false);
+    assert.equal(await run("document.body.innerText.includes('Goal unavailable')"), false);
     const before = await positions();
     assert.ok(before[0] > 0 && before[0] < 812);
     await run("window.release()");
     await until(ready);
-    assert.ok(await run(`document.querySelector('.goal').innerText.includes('${expected}')`));
+    assert.ok(await run(`document.querySelector('.summary').innerText.includes('${expected}')`));
     assert.deepEqual(await positions(), before);
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
   });

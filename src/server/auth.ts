@@ -1,3 +1,4 @@
+import { friendAccess } from "./friendAccess.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { EncryptJWT, jwtDecrypt } from "jose";
@@ -257,9 +258,7 @@ export function createAuth(settings: Settings) {
       current
         ? {
             authenticated: true,
-            ...(settings.FRIENDS_MODE === "on" || settings.FRIENDS_MODE === "revoke"
-              ? { friends: settings.FRIENDS_MODE }
-              : {}),
+            friends: friendAccess(settings, current.subject)?.mode,
             csrf: current.csrf,
             expires_at: new Date(current.tokenExpires * 1000).toISOString(),
           }
@@ -312,6 +311,7 @@ export function createAuth(settings: Settings) {
     return {
       idToken: current.token,
       sessionId: current.sid,
+      subject: current.subject,
       // The gateway may observe expiry first. Never exchange twice in one request.
       async onRejection() {
         if (current !== stored || !current.refresh) return;

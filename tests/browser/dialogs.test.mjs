@@ -7,9 +7,16 @@ import { createGateway } from "../../scripts/gateway.mjs";
 import { chrome } from "./chrome.mjs";
 
 const item = { food: "Soup", portion: "1 bowl", kcal: 120 };
-const meal = { label: "Lunch", occurred_at: new Date().toISOString(), notes: "", items: [item, item, item] };
-const action = "document.querySelector('dialog .actions button:last-child')";
-const title = "document.querySelector('#dialog-title')?.textContent";
+const singleMeal = { label: "Soup", occurred_at: new Date().toISOString(), notes: "", items: [item] };
+const groupedMeal = {
+  label: "Lunch",
+  occurred_at: new Date().toISOString(),
+  notes: "",
+  items: [item, item, item],
+};
+const action = "document.querySelector('.teddy-dialog-footer button:last-child')";
+const inlineAction = "document.querySelector('.food-form .form-actions button:last-child')";
+const title = "document.querySelector('.teddy-dialog .teddy-title')?.textContent";
 
 async function visit(t, width, origin, db) {
   const page = await chrome(t);
@@ -23,11 +30,12 @@ async function visit(t, width, origin, db) {
   return page;
 }
 
-function actionPoint(run, until) {
+function actionPoint(run, until, selector = action) {
   return async (label) => {
-    await until(`${action}?.textContent.trim() === "${label}" && !${action}.disabled`);
+    await until(`${selector}?.textContent.trim() === "${label}" && !${selector}.disabled`);
     return run(`(() => {
-      const {x,y,width,height} = ${action}.getBoundingClientRect();
+      ${selector}.scrollIntoView({ block: "nearest" });
+      const {x,y,width,height} = ${selector}.getBoundingClientRect();
       return {x: x+width/2, y: y+height/2};
     })()`);
   };
@@ -37,7 +45,8 @@ async function journal(t, width, seed = false, options) {
   const { origin, signIn } = await fixture(t, options);
   const db = await signIn();
   await db("profile_set", { timezone: "UTC" });
-  const entry = seed && (await db("meal_create", { meal }));
+  const seedMeal = seed === "grouped" ? groupedMeal : singleMeal;
+  const entry = seed && (await db("meal_create", { meal: seedMeal }));
   const page = await visit(t, width, origin, db);
   const { send, run, until } = page;
   await until("document.querySelector('#add:enabled')");
@@ -45,13 +54,23 @@ async function journal(t, width, seed = false, options) {
     await run(`document.getElementById('${id}').select()`);
     await send("Input.insertText", { text });
   }
-  const point = actionPoint(run, until);
-  async function open(edit) {
-    await run("document.querySelector('summary').click()");
-    await run(`document.querySelector('footer button[aria-label^="${edit} "]').click()`);
-    await until("document.querySelector('dialog[open]')");
+  async function pickZone(zone) {
+    await run("document.getElementById('zone').focus()");
+    await fill("zone", zone);
+    await until(`document.querySelector('[role=option][data-highlighted]')?.textContent === "${zone}"`);
+    await page.key("Enter", 13);
+    await until("!document.querySelector('[role=option]')");
   }
-  return { ...page, db, entry, origin, fill, point, open };
+  const point = actionPoint(run, until);
+  const inlinePoint = actionPoint(run, until, inlineAction);
+  async function open(mode) {
+    await until("document.querySelector('.entry-menu:enabled')");
+    await run("document.querySelector('.entry-menu').click()");
+    await until(`document.querySelector('[role=menuitem][aria-label^="${mode} "]')`);
+    await run(`document.querySelector('[role=menuitem][aria-label^="${mode} "]').click()`);
+    await until(mode === "Edit" ? "document.querySelector('.food-form')" : action);
+  }
+  return { ...page, db, entry, origin, fill, pickZone, point, inlinePoint, open };
 }
 
 function limitedGateway(limits) {
@@ -92,52 +111,45 @@ test("full profile setup stops after one attempt and offers sign out", async (t)
   // Some browsers expose getReader() without supporting async iteration.
   await run("delete ReadableStream.prototype[Symbol.asyncIterator]");
   assert.equal(await run("typeof ReadableStream.prototype[Symbol.asyncIterator]"), "undefined");
-  await run("document.querySelector('.access button.primary').click()");
+  await run("document.querySelector('.access .teddy-button').click()");
   await until("document.querySelector('h1')?.textContent === 'Calorie Tracker is full'");
-  assert.deepEqual(await run("[...document.querySelectorAll('.access button')].map(b => b.textContent)"), [
-    "Sign out",
-  ]);
+  assert.deepEqual(
+    await run("[...document.querySelectorAll('.access button')].map(b => b.textContent.trim())"),
+    ["Sign out"],
+  );
   await run("window.dispatchEvent(new Event('focus'))");
   await run("document.querySelector('.access button:enabled').click()");
-  await until("document.querySelector('h1')?.textContent === 'Your meal journal'");
+  await until("document.querySelector('h1')?.textContent === 'Sign in'");
   assert.deepEqual(calls, ["profile_get", "profile_set"]);
   assert.deepEqual(await bob("profile_get"), { timezone: null });
 });
 
-test("a limited meal create keeps the review and editable draft", async (t) => {
+test("a limited inline food create keeps the editable draft", async (t) => {
   const { gateway, calls } = limitedGateway({ storageFull: true });
-  const { run, until, fill, point, click } = await journal(t, 390, false, { gateway });
+  const { run, until, fill } = await journal(t, 390, false, { gateway });
   await run("document.querySelector('#add').click()");
-  await until("document.querySelector('#label')");
-  await fill("label", "Lunch");
+  await until("document.querySelector('#food0')");
   await fill("food0", item.food);
   await fill("portion0", item.portion);
   await fill("kcal0", String(item.kcal));
-  await click(await point("Review meal"));
-  await click(await point("Save meal"));
-  await checkLimit(run, until, /Meal not saved.*draft.*storage.*meal limit/);
-  assert.equal(await run(title), "Review meal");
-  await run("document.querySelector('dialog .actions button').click()");
-  await until("document.querySelector('#label')");
+  await run("document.querySelector('.food-form button[type=submit]').click()");
+  await checkLimit(run, until, /Food not saved.*draft.*storage.*entry limit/);
   assert.deepEqual(
-    await run("['label','food0','portion0','kcal0'].map(id => document.getElementById(id).value)"),
-    ["Lunch", item.food, item.portion, String(item.kcal)],
+    await run("['food0','portion0','kcal0'].map(id => document.getElementById(id).value)"),
+    [item.food, item.portion, String(item.kcal)],
   );
   assert.equal(calls.filter((name) => name === "meal_create").length, 1);
 });
 
-test("a limited meal edit keeps changes available for editing", async (t) => {
+test("a limited inline food edit keeps changes available for editing", async (t) => {
   const { gateway, calls, blocked } = limitedGateway();
   blocked.add("meal_update");
-  const { run, until, open, fill, click, point } = await journal(t, 390, true, { gateway });
+  const { run, until, open, fill } = await journal(t, 390, true, { gateway });
   await open("Edit");
-  await fill("label", "My edit");
-  await click(await point("Review changes"));
-  await click(await point("Save changes"));
+  await fill("food0", "My edit");
+  await run("document.querySelector('.food-form button[type=submit]').click()");
   await checkLimit(run, until, /Changes not saved.*draft.*storage.*edit limit/);
-  await run("document.querySelector('dialog .actions button').click()");
-  await until("document.querySelector('#label')");
-  assert.equal(await run("document.querySelector('#label').value"), "My edit");
+  assert.equal(await run("document.querySelector('#food0').value"), "My edit");
   assert.equal(calls.filter((name) => name === "meal_update").length, 1);
 });
 
@@ -147,22 +159,20 @@ test("limited setup keeps the time zone form available without retrying", async 
   const { origin, signIn } = await fixture(t, { gateway });
   const { run, until } = await visit(t, 390, origin, await signIn());
   await until("document.querySelector('#zone')");
-  await run("document.querySelector('.access button.primary').click()");
+  await run("document.querySelector('.access .teddy-button').click()");
   await checkLimit(run, until, /time zone wasn’t saved/);
-  assert.ok(await run("!!document.querySelector('.access button.primary:enabled')"));
+  assert.ok(await run("!!document.querySelector('.access .teddy-button:enabled')"));
   assert.deepEqual(calls, ["profile_get", "profile_set"]);
 });
 
 test("limited time zone writes are distinct from failed verification", async (t) => {
   const { gateway, calls, blocked } = limitedGateway();
-  const { run, until, fill, point, click } = await journal(t, 390, false, { gateway });
+  const { run, until, pickZone, point, click } = await journal(t, 390, false, { gateway });
   await run("document.querySelector('#nav-settings').click()");
   await until("document.querySelector('#zone')");
-  await fill("zone", "Asia/Tokyo");
+  await pickZone("Asia/Tokyo");
   async function change() {
-    await run(
-      "[...document.querySelectorAll('button')].find(b => b.textContent === 'Review change').click()",
-    );
+    await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Change').click()");
     await click(await point("Change time zone"));
   }
   calls.length = 0;
@@ -178,14 +188,14 @@ test("limited time zone writes are distinct from failed verification", async (t)
 });
 
 test("mobile daily goal validates, edits, syncs without meal changes and clears", async (t) => {
-  const { db, run, until, fill, point, click } = await journal(t, 390, true);
-  const goal = "document.querySelector('.goal')";
+  const { db, run, until, fill, point, click } = await journal(t, 390, "grouped");
+  const goal = "document.querySelector('.summary-left')";
   const edit = async () => {
     await run("document.querySelector('#daily-goal').click()");
     await until("document.activeElement.id === 'goal-kcal'");
     assert.match(
-      await run("document.querySelector('#goal-help').innerText"),
-      /Connected agents can read your goal and progress but can’t change your goal/,
+      await run("document.querySelector('.teddy-dialog').innerText"),
+      /Connected agents can read your goal, not change it/,
     );
   };
   await edit();
@@ -196,31 +206,29 @@ test("mobile daily goal validates, edits, syncs without meal changes and clears"
   }
   await fill("goal-kcal", "720");
   await click(await point("Save goal"));
-  await until(goal + "?.textContent.includes('50% of daily goal reached')");
-  assert.equal(await run("document.querySelector('progress').position"), 0.5);
-  assert.ok(await run(goal + ".textContent.includes('360 kcal left')"));
+  await until(goal + "?.textContent.includes('360 kcal left')");
+  assert.match(await run("document.querySelector('[role=meter]').getAttribute('aria-valuetext')"), /, 50%$/);
   await edit();
   await fill("goal-kcal", "300");
   await click(await point("Save goal"));
-  await until(goal + "?.textContent.includes('60 kcal over')");
+  await until(goal + "?.textContent.includes('60 kcal over goal')");
   const saved = await db("goal_get");
   assert.equal(saved.kcal, 300);
   await db("goal_set", { ...saved, kcal: 400 });
   await run("window.dispatchEvent(new Event('focus'))");
-  await until(goal + "?.textContent.includes('90% of daily goal reached')");
-  assert.equal(await run("document.querySelectorAll('.goal-warning').length"), 1);
+  await until(goal + "?.textContent.includes('40 kcal left')");
   assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
   await run("document.querySelector('#nav-history').click()");
-  await until("document.querySelector('table')");
+  await until("document.querySelector('.week-days')");
   assert.equal(await run(goal), null);
   await run("document.querySelector('#nav-journal').click()");
   await until("document.querySelector('#daily-goal:enabled')");
   await edit();
-  await run("document.querySelector('dialog .danger-ink').click()");
+  await run("document.querySelector('.footer-start').click()");
   await click(await point("Clear goal"));
-  await until("document.querySelector('[aria-label=\"Set daily goal\"]')");
+  await until("document.querySelector('#daily-goal')?.textContent === 'Set daily goal' && !document.querySelector('[role=meter]')");
   assert.equal((await db("goal_get")).kcal, null);
-  assert.equal(await run("document.querySelectorAll('summary').length"), 1);
+  assert.equal(await run("document.querySelectorAll('.entry-menu').length"), 1);
 });
 
 test("an open journal rolls over at local midnight, preserving the goal", async (t) => {
@@ -228,7 +236,7 @@ test("an open journal rolls over at local midnight, preserving the goal", async 
   const db = await signIn();
   await db("profile_set", { timezone: "America/Toronto" });
   await db("goal_set", { version: null, kcal: 360 });
-  await db("meal_create", { meal: { ...meal, occurred_at: "2026-03-09T03:00Z" } });
+  await db("meal_create", { meal: { ...groupedMeal, occurred_at: "2026-03-09T03:00Z" } });
   const { run, until, send } = await visit(t, 1280, origin, db);
   await until("document.querySelector('#daily-goal:enabled')");
   // Advance the journal's wall clock only. Session and grant lifetimes use Date.now().
@@ -241,52 +249,41 @@ test("an open journal rolls over at local midnight, preserving the goal", async 
     };`,
   });
   await send("Page.reload");
-  await until("document.querySelector('.goal-warning')?.textContent === 'Daily goal reached'");
-  await until("document.querySelector('.goal')?.textContent.includes('360 kcal left')");
-  assert.equal(await run("document.querySelector('.goal-warning')"), null);
-  assert.equal(await run("document.querySelector('progress').value"), 0);
+  await until("document.querySelector('.summary-left')?.textContent === '0 kcal left'");
+  await until("document.body.innerText.includes('No entries for this day')");
+  await until("document.querySelector('[role=meter]')");
+  assert.equal(await run("document.querySelector('[role=meter]').ariaValueNow"), "0");
   assert.equal(await run("history.state.day"), "2026-03-09");
 });
 
-test("choosing the displayed date reloads newly saved meals", async (t) => {
-  const { db, run, until } = await journal(t, 1280);
-  await db("meal_create", { meal });
-  assert.equal(await run("document.querySelectorAll('summary').length"), 0);
-  await run(`document.querySelector('[aria-label^="Choose date"]').click()`);
-  await until("document.querySelector('#date-picker')");
-  await run(`document.querySelector('button[form="date-picker"]').click()`);
-  await until("document.querySelectorAll('summary').length === 1");
-  assert.ok(await run("document.body.innerText.includes('Lunch')"));
+test("choosing the displayed date reloads newly saved foods", async (t) => {
+  const { db, run, until, key } = await journal(t, 1280);
+  await db("meal_create", { meal: singleMeal });
+  assert.equal(await run("document.querySelectorAll('.entry-menu').length"), 0);
+  await run(`document.querySelector('#pick-date').focus()`);
+  await key("Enter", 13);
+  await until("document.querySelectorAll('.entry-menu').length === 1");
+  assert.ok(await run("document.body.innerText.includes('Soup')"));
 });
 
-test("holding Space activates once and does not carry into the next confirmation", async (t) => {
-  const { run, until, fill, point, send } = await journal(t, 1280);
-  await run("document.querySelector('#add').click()");
-  await until("document.querySelector('#label')");
-  await fill("label", "Lunch");
-  await fill("food0", item.food);
-  await fill("portion0", item.portion);
-  await fill("kcal0", String(item.kcal));
-  async function space(start) {
-    await run(`${action}.focus()`);
-    const press = { type: "keyDown", key: " ", windowsVirtualKeyCode: 32, text: " " };
-    if (start) await send("Input.dispatchKeyEvent", press);
-    await send("Input.dispatchKeyEvent", { ...press, autoRepeat: true });
-    await send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", windowsVirtualKeyCode: 32 });
+test("inline food entry saves with Enter and optional portion defaults cleanly on desktop and mobile", async (t) => {
+  for (const width of [360, 1280]) {
+    const { run, until, fill, key } = await journal(t, width);
+    await run("document.querySelector('#add').click()");
+    await until("document.activeElement.id === 'food0'");
+    await fill("food0", "Banana");
+    await fill("kcal0", "105");
+    await key("Enter", 13);
+    await until("document.querySelectorAll('.entry-menu').length === 1");
+    assert.ok(await run("document.body.innerText.includes('Banana')"));
+    assert.ok(await run("document.body.innerText.includes('1 serving')"));
+    assert.ok(await run("document.body.innerText.includes('105')"));
+    assert.equal(await run("document.querySelector('.teddy-dialog')"), null);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
   }
-  await point("Review meal");
-  await space(true);
-  await until(`${title} === 'Review meal'`);
-  await point("Save meal");
-  await space(false);
-  assert.equal(await run("document.querySelectorAll('summary').length"), 0);
-  assert.equal(await run(title), "Review meal");
-  await space(true);
-  await until("document.querySelector('.feedback') && document.querySelector('summary')");
-  assert.equal(await run("document.querySelectorAll('summary').length"), 1);
 });
 
-test("an open draft survives silent renewal and disappears on rejected identity", async (t) => {
+test("an open inline draft survives silent renewal and disappears on rejected identity", async (t) => {
   let grants = 0;
   const { run, until, fill } = await journal(t, 1280, false, {
     alterClaims: (claims) => ({
@@ -296,13 +293,13 @@ test("an open draft survives silent renewal and disappears on rejected identity"
     }),
   });
   await run("document.querySelector('#add').click()");
-  await until("document.querySelector('#label')");
-  await fill("label", "Private draft");
+  await until("document.querySelector('#food0')");
+  await fill("food0", "Private draft");
   for (let i = 0; i < 100 && grants < 2; i++) await wait(40);
   assert.equal(grants, 2);
-  assert.equal(await run("document.querySelector('#label')?.value"), "Private draft");
+  assert.equal(await run("document.querySelector('#food0')?.value"), "Private draft");
   await until("document.querySelector('h1')?.textContent === 'Session expired'");
-  assert.equal(await run("document.querySelector('dialog, #nav-journal, #label') === null"), true);
+  assert.equal(await run("document.querySelector('#nav-journal, #food0') === null"), true);
   assert.equal(grants, 3);
 });
 
@@ -311,7 +308,7 @@ test("a delayed renewal in another tab cannot undo sign-out", async (t) => {
   const { run, until, send, point } = await journal(t, 1280);
   await run("document.querySelector('#nav-settings').click()");
   await until("document.querySelector('#zone')");
-  await run(`[...document.querySelectorAll('button')].find(b => b.textContent === "Sign out").click()`);
+  await run(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === "Sign out").click()`);
   await point("Sign out");
   const request = globalThis.fetch;
   let renewing = false;
@@ -330,7 +327,7 @@ test("a delayed renewal in another tab cannot undo sign-out", async (t) => {
     assert.ok(renewing);
     await run(`${action}.click()`);
     await wait(100);
-    assert.ok(await run("!!document.querySelector('dialog')"));
+    assert.ok(await run("!!document.querySelector('.teddy-dialog')"));
   } finally {
     release.resolve();
   }
@@ -339,137 +336,45 @@ test("a delayed renewal in another tab cannot undo sign-out", async (t) => {
   assert.deepEqual(await run("fetch('/api/session').then(r => r.json())"), { authenticated: false });
 });
 
-for (const [width, count] of [
-  [360, 1],
-  [1280, 12],
-]) {
-  test(`Review needs a separate Save at ${width}px with ${count} ${count === 1 ? "food" : "foods"}`, async (t) => {
-    const { run, until, fill, point, click, tap, key, send } = await journal(t, width);
-    await run("document.querySelector('#add').click()");
-    await until("document.querySelector('#label')");
-    await fill("label", "Lunch");
-    for (let i = 0; i < count; i++) {
-      if (i) {
-        await run("document.querySelector('#meal-form fieldset .soft').click()");
-        await until(`document.activeElement.id === "food${i}"`);
-      }
-      await fill("food" + i, item.food);
-      await fill("portion" + i, item.portion);
-      await fill("kcal" + i, String(item.kcal));
-    }
-    const review = await point("Review meal");
-    const press = width === 360 ? tap : click;
-    await press(review);
-    await until(`${title} === "Review meal"`);
-    await press(review, 2);
-    assert.equal(await run(`${action}?.disabled`), true);
-    if (width === 360) await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [review] });
-    const save = await point("Save meal");
-    if (width === 360) {
-      await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await wait(80);
-      assert.equal(await run(title), "Review meal");
-    }
-    await run(`${action}.focus()`);
-    await key("Enter", 13, true);
-    await key(" ", 32, true);
-    await click(save, 2);
-    assert.equal(await run(`${action}?.textContent`), "Save meal");
-    assert.equal(await run(`${action}?.disabled`), false);
-    if (width === 360) await key(" ", 32);
-    else await click(save);
-    await until("document.querySelector('.feedback button') && document.querySelector('summary')");
-    assert.equal(await run("document.querySelectorAll('summary').length"), 1);
-    await run("document.querySelector('.feedback button').click()");
-    await until("document.activeElement.id === 'heading'");
-  });
-}
-
 for (const [mode, width] of [
   ["Edit", 360],
   ["Edit", 1280],
   ["Delete", 360],
 ]) {
-  test(`stale ${mode} at ${width}px opens the current revision for a fresh decision`, async (t) => {
-    const { db, entry, run, until, open, fill, click, tap, key, point } = await journal(t, width, true);
+  test(`stale inline ${mode} at ${width}px opens the current revision for a fresh decision`, async (t) => {
+    const { db, entry, run, until, open, fill, click, tap, point, inlinePoint } = await journal(t, width, true);
     await open(mode);
     const { id, revision } = entry;
-    await db("meal_update", { id, revision, meal: { ...meal, label: "New lunch" } });
+    await db("meal_update", {
+      id,
+      revision,
+      meal: { ...singleMeal, label: "New soup", items: [{ ...item, food: "New soup" }] },
+    });
     if (mode === "Edit") {
-      await fill("label", "My edit");
-      const review = await point("Review changes");
-      await click(review);
-      await click(review, 2);
-      await click(await point("Save changes"));
-    } else {
-      await click(await point("Delete meal"));
-    }
-    const current = await point("Review current entry");
-    if (mode === "Edit") {
-      if (width === 360) {
-        await run(`${action}.focus()`);
-        await key("Enter", 13);
-      } else await click(current);
-      await until(`${title} === "Edit meal"`);
-      if (width === 360) await tap(current);
-      assert.equal(await run("document.querySelector('#label').value"), "New lunch");
+      await fill("food0", "My edit");
+      await run("document.querySelector('.food-form button[type=submit]').click()");
+      const loadLatest = await inlinePoint("Load latest");
+      await click(loadLatest);
+      await until("document.querySelector('#food0')?.value === 'New soup'");
       assert.equal((await db("meal_get", { id })).revision, revision + 1);
-      await fill("label", "Edited current lunch");
-      await click(await point("Review changes"));
-      await click(await point("Save changes"));
-      await until("document.querySelector('.feedback')");
-      assert.equal((await db("meal_get", { id })).label, "Edited current lunch");
+      await fill("food0", "Edited current soup");
+      await run("document.querySelector('.food-form button[type=submit]').click()");
+      await until("document.querySelector('.teddy-toast')");
+      assert.equal((await db("meal_get", { id })).items[0].food, "Edited current soup");
     } else {
-      await tap(current);
-      await wait(230);
-      await tap(current);
-      await until(`${title} === "Delete meal?"`);
-      const confirm = await point("Delete meal");
-      assert.equal((await db("meal_get", { id })).label, "New lunch");
-      // Leave the browser's multi-tap sequence before the intentional tap.
+      await click(await point("Delete"));
+      const reviewLatest = await point("Review latest");
+      await tap(reviewLatest);
+      await until("document.body.innerText.includes('Delete “New soup”?')");
+      const confirm = await point("Delete");
+      assert.equal((await db("meal_get", { id })).items[0].food, "New soup");
       await wait(550);
       await tap(confirm);
-      await until("document.querySelector('.feedback')");
+      await until("document.querySelector('.teddy-toast')");
       assert.equal((await db.post("meal_get", { id })).status, 404);
     }
   });
 }
-
-test("Tab keeps the focused field visible above the actions through Notes", async (t) => {
-  const { open, run, size, key, send } = await journal(t, 360, true);
-  await open("Edit");
-  for (const [width, height, scale = 100] of [
-    [360, 640],
-    [360, 740],
-    [360, 800],
-    [390, 844],
-    [412, 915],
-    [1280, 900],
-    [1280, 720],
-    [1280, 900, 200],
-    [1280, 720, 200],
-  ]) {
-    await size(width, height);
-    await send("Page.setFontSizes", { fontSizes: { standard: (16 * scale) / 100 } });
-    assert.equal(await run("getComputedStyle(document.documentElement).fontSize"), (16 * scale) / 100 + "px");
-    await run("document.querySelector('#dialog-title').focus()");
-    let field;
-    for (let i = 0; i < 36 && field !== "notes"; i++) {
-      await key("Tab", 9);
-      const state = await run(`(() => {
-        const el = document.activeElement;
-        const {top, bottom} = el.getBoundingClientRect();
-        const dialog = el.closest('dialog');
-        return {field: el.id || el.ariaLabel || el.textContent,
-          visible: !!dialog && top >= dialog.getBoundingClientRect().top - 1 &&
-            bottom <= dialog.querySelector('.dialog-body').getBoundingClientRect().bottom + 1};
-      })()`);
-      field = state.field;
-      assert.ok(state.visible, `${width}×${height} at ${scale}% obscures ${field}`);
-    }
-    assert.equal(field, "notes");
-  }
-});
 
 test("limited approval leaves no grant and tells the person how to retry", async (t) => {
   const { gateway, calls, blocked } = limitedGateway();
@@ -480,7 +385,7 @@ test("limited approval leaves no grant and tells the person how to retry", async
   await until(`${action}?.textContent === "Allow until revoked" && !${action}.disabled`);
   await run(`${action}.click()`);
   await checkLimit(run, until, /Access wasn’t granted/);
-  assert.ok(await run("!!document.querySelector('dialog[open] [role=alert]')"));
+  assert.ok(await run("!!document.querySelector('main [role=alert]')"));
   assert.equal(await run("sessionStorage.getItem('authorization-ticket')"), null);
   assert.equal(calls.filter((name) => name === "connection_request").length, 1);
   assert.deepEqual((await db("grants_list")).grants, []);
@@ -491,8 +396,8 @@ test("cancel clears the pending ticket and a failed revocation shows a recovery 
   const { run, until, origin, db, send, point, click } = await journal(t, 390, false, { gateway });
   const flow = await beginRemote(t, origin, "none", origin + "/privacy.html");
   await send("Page.navigate", { url: flow.saved.url.href });
-  await until("document.querySelector('dialog .actions button:enabled')?.textContent === 'Cancel request'");
-  await run("document.querySelector('dialog .actions button').click()");
+  await until("document.querySelector('.teddy-dialog-footer button:enabled')?.textContent === 'Cancel request'");
+  await run("document.querySelector('.teddy-dialog-footer button').click()");
   await until("location.pathname === '/privacy.html' && location.search.includes('error=access_denied')");
   assert.equal(await run("sessionStorage.getItem('authorization-ticket')"), null);
   assert.deepEqual((await db("grants_list")).grants, []);
@@ -503,10 +408,10 @@ test("cancel clears the pending ticket and a failed revocation shows a recovery 
   await run("document.querySelector('article button').click()");
   await click(await point("Revoke access"));
   await until(
-    "document.querySelector('dialog[open] [role=alert]')?.textContent.includes('Revocation unconfirmed')",
+    "document.querySelector('main [role=alert]')?.textContent.includes('Revocation unconfirmed')",
   );
-  await click(await point("Check agent access"));
-  await until("!document.querySelector('dialog') && document.querySelector('article button:enabled')");
+  await run("document.querySelector('main [role=alert] button').click()");
+  await until("!document.querySelector('.teddy-dialog') && document.querySelector('article button:enabled')");
 });
 
 test("revoked connections stay hidden across stale and failed refreshes", async (t) => {
@@ -534,55 +439,55 @@ test("revoked connections stay hidden across stale and failed refreshes", async 
     };
   })()`);
   await run("document.querySelector('#nav-agents').click()");
-  await until("document.querySelectorAll('article.record').length === 3");
+  await until("document.querySelectorAll('article.grant').length === 3");
   assert.ok(await run("document.body.innerText.includes('Access lasts until you revoke it.')"));
   assert.ok(await run("document.body.innerText.includes('Expired')"));
-  await run("document.querySelector('article.record button').click()");
+  await run("document.querySelector('article.grant button').click()");
   await click(await point("Revoke access"));
   await until("document.body.innerText.includes('Access revoked.')");
-  await until("document.body.innerText.includes('Agent access may be out of date')");
-  assert.equal(await run("document.querySelectorAll('article.record button').length"), 1);
-  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+  await until("document.body.innerText.includes('Couldn’t refresh agent access')");
+  assert.equal(await run("document.querySelectorAll('article.grant button').length"), 1);
+  assert.equal(await run("document.querySelectorAll('article.grant').length"), 2);
   await run("window.failGrants = false; document.querySelector('#check-grants').click()");
   await until("document.querySelector('#check-grants:enabled')");
   assert.equal(await run("document.body.innerText.includes('Access lasts until you revoke it.')"), false);
-  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+  assert.equal(await run("document.querySelectorAll('article.grant').length"), 2);
   await run("document.querySelector('#nav-settings').click()");
   await until("document.querySelector('#zone')");
   await run("document.querySelector('#nav-agents').click()");
   await until("document.querySelector('#check-grants:enabled')");
-  assert.equal(await run("document.querySelectorAll('article.record').length"), 2);
+  assert.equal(await run("document.querySelectorAll('article.grant').length"), 2);
 });
 
 test("a confirmed revoke removes the agent and its open dialog in another tab", async (t) => {
   const { origin, db, run, until, send, point, click } = await journal(t, 1280);
   await remote(t, origin, db);
   await run("document.querySelector('#nav-agents').click()");
-  await until("document.querySelector('article.record button:enabled')");
+  await until("document.querySelector('article.grant button:enabled')");
   await send("Runtime.evaluate", { expression: "window.peer = window.open('/#agents')", userGesture: true });
   const other = "window.peer.document";
-  await until(`${other}.querySelector('article.record button:enabled')`);
-  await run(`${other}.querySelector('article.record button').click()`);
-  await until(`${other}.querySelector('dialog[open]')`);
-  await run("document.querySelector('article.record button').click()");
+  await until(`${other}.querySelector('article.grant button:enabled')`);
+  await run(`${other}.querySelector('article.grant button').click()`);
+  await until(`${other}.querySelector('.teddy-dialog')`);
+  await run("document.querySelector('article.grant button').click()");
   await click(await point("Revoke access"));
   await until("document.body.innerText.includes('Access revoked.')");
-  await until(`${other}.body.innerText.includes('No agents connected.') && !${other}.querySelector('dialog')`);
+  await until(`${other}.body.innerText.includes('No agents connected') && !${other}.querySelector('.teddy-dialog')`);
   assert.equal(await run(`${other}.body.innerText.includes('Test client')`), false);
 });
 
-test("History shows totals and opens individual meals only in Journal", async (t) => {
-  const { run, until, entry } = await journal(t, 375, true);
+test("History shows totals and opens individual entries only in Journal", async (t) => {
+  const { run, until, entry } = await journal(t, 375, "grouped");
   assert.equal(await run("document.title"), "Calorie Tracker");
   await run("document.querySelector('#nav-history').click()");
-  await until("document.querySelectorAll('tbody button').length === 7");
+  await until("document.querySelectorAll('[id^=day-]').length === 7");
   assert.equal(await run("document.title"), "Calorie Tracker");
-  assert.equal(await run("document.querySelector('.summary .sum').textContent"), "360");
-  assert.equal(await run("document.querySelector('.meal-list, #add, .meal')"), null);
+  assert.equal(await run("document.querySelector('.sum').textContent"), "360");
+  assert.equal(await run("document.querySelector('.log, #add, .entry')"), null);
   assert.doesNotMatch(await run("document.body.innerText"), /All meals|Load more|Lunch/);
   await run(`document.getElementById('day-${entry.day}').click()`);
   await until("document.querySelector('#add:enabled')");
-  assert.equal(await run("document.querySelector('.meal-title b').textContent"), "Lunch");
+  assert.equal(await run("document.querySelector('.entry-name').textContent"), "Lunch");
   for (const view of ["agents", "settings"]) {
     await run(`document.querySelector('#nav-${view}').click()`);
     await until(`document.querySelector('#nav-${view}').ariaCurrent === 'page'`);
@@ -604,7 +509,7 @@ test("copy link offers feedback and a selected fallback on mobile", async (t) =>
   await run("document.querySelector('#copy-link').click()");
   await until(`${status}.includes('Link copied')`);
   assert.equal(await run("window.copied"), origin + "/mcp");
-  await run("document.querySelector('.guide summary').click()");
+  await run("document.querySelector('.agent-guide button').click()");
   assert.match(await run(status), /Link copied/);
   await run("navigator.clipboard.writeText = async () => { throw Error() }");
   await run("document.querySelector('#copy-link').click()");
@@ -616,38 +521,33 @@ test("copy link offers feedback and a selected fallback on mobile", async (t) =>
   );
 });
 
-test("the mobile agent guide offers manual setup, access management and report examples", async (t) => {
-  const { run, until, size, key } = await journal(t, 320);
+test("the mobile agents page leads with connected agents and compact MCP setup", async (t) => {
+  const { run, until, size } = await journal(t, 320);
   await run("document.querySelector('#nav-agents').click()");
   await until("document.querySelector('#copy-link')");
-  const url = await run("location.href");
-  await run("document.querySelector('.manage-access').focus()");
-  await key("Enter", 13);
-  await until("document.activeElement.id === 'agent-access'");
-  assert.equal(await run("location.href"), url);
-  await run("document.querySelectorAll('.guide summary').forEach(el => el.click())");
-  const guide = await run("document.querySelector('.account').innerText");
-  assert.match(guide, /public HTTPS address/);
+  const text = await run("document.querySelector('main').innerText");
+  assert.match(text, /Connected agents/);
+  assert.match(text, /public HTTPS address/);
+  await run("document.querySelectorAll('.agent-guide button').forEach(el => el.click())");
+  await until("[...document.querySelectorAll('.agent-guide')].every(el => el.innerText.includes('URL'))");
+  const guide = await run("document.querySelector('.guide').innerText");
   assert.match(guide, /ChatGPT web.*Plugins.*Add custom MCP server/s);
   assert.match(guide, /Gemini Connected Apps.*Custom apps/s);
+  assert.match(guide, /remote MCP with OAuth.*Tools or Connectors.*custom remote MCP server.*paste the URL/s);
+  assert.match(guide, /same account.*approve access/s);
   assert.deepEqual(await run("Array.from(document.querySelectorAll('.guide a'), a => [a.href, a.target, a.rel])"), [
     ["https://chatgpt.com/plugins", "_blank", "noopener noreferrer"],
     ["https://gemini.google.com/apps", "_blank", "noopener noreferrer"],
   ]);
-  assert.match(guide, /remote MCP with OAuth/);
-  assert.match(guide, /Tools or Connectors.*custom remote MCP server.*paste the URL/);
-  assert.match(guide, /same account.*approve access/);
-  assert.doesNotMatch(guide, /Enable Calorie Tracker in the chat|Personal agent instructions|Copy instructions/);
-  assert.match(guide, /no universal keyword.*Log this meal in Calorie Tracker/);
-  assert.match(guide, /Review the estimate.*confirm to save.*Journal/);
-  assert.match(guide, /Revoke access.*confirm to disconnect/);
-  assert.match(guide, /What did I eat today/);
-  assert.match(guide, /Break down my last seven days by meal/);
-  assert.equal(await run("document.querySelector('.account textarea, #copy-instructions')"), null);
+  assert.ok(
+    await run(
+      "document.querySelector('.grants').getBoundingClientRect().top < document.querySelector('.guide').getBoundingClientRect().top",
+    ),
+  );
+  assert.equal(await run("document.querySelector('main textarea, #copy-instructions')"), null);
   for (const width of [320, 768, 1280]) {
     await size(width, 800);
     assert.ok(await run("document.documentElement.scrollWidth <= innerWidth"));
-    assert.equal(await run("document.querySelector('.manage-access').offsetWidth > 0"), width < 900);
   }
 });
 
@@ -657,24 +557,24 @@ test("authorization survives sign-in and setup, requires a fresh decision and ca
   const { run, until, click, send, size } = await chrome(t);
   await size(360, 800);
   await send("Page.navigate", { url: flow.saved.url.href });
-  await until("document.querySelector('.access button.primary') && !location.hash");
-  await run("document.querySelector('.access button.primary').click()");
+  await until("document.querySelector('.access .teddy-button') && !location.hash");
+  await run("document.querySelector('.access .teddy-button').click()");
   await until("document.querySelector('button[value=alice]')");
   await run("document.querySelector('button[value=alice]').click()");
   await until("document.querySelector('#zone')");
-  await run("document.querySelector('.access button.primary').click()");
+  await run("document.querySelector('.access .teddy-button').click()");
   await until(`${title} === "Review agent access"`);
-  assert.ok(await run("document.querySelector('dialog').innerText.includes('Test client')"));
-  assert.ok(await run("document.querySelector('dialog').innerText.includes('/privacy.html')"));
+  assert.ok(await run("document.querySelector('.teddy-dialog').innerText.includes('Test client')"));
+  assert.ok(await run("document.querySelector('.teddy-dialog').innerText.includes('/privacy.html')"));
   const point = actionPoint(run, until);
-  assert.equal(await run("document.querySelectorAll('dialog .actions button:disabled').length"), 2);
+  assert.equal(await run("document.querySelectorAll('.teddy-dialog-footer button:disabled').length"), 2);
   const allow = await point("Allow until revoked");
   await send("Network.enable");
   const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
   await send("Network.emulateNetworkConditions", { ...network, offline: true });
-  await until("document.querySelectorAll('dialog .actions button:disabled').length === 2");
+  await until("document.querySelectorAll('.teddy-dialog-footer button:disabled').length === 2");
   await send("Network.emulateNetworkConditions", { ...network, offline: false });
-  await until("document.querySelectorAll('dialog .actions button:enabled').length === 2");
+  await until("document.querySelectorAll('.teddy-dialog-footer button:enabled').length === 2");
   await click(allow, 2);
   await wait(60);
   assert.equal(await run(title), "Review agent access");
@@ -691,16 +591,16 @@ test("authorization survives sign-in and setup, requires a fresh decision and ca
   assert.equal(await run(`${action}.disabled`), true);
   await click(await point("Revoke access"));
   await until("document.body.innerText.includes('Access revoked.')");
-  await until("document.body.innerText.includes('No agents connected.')");
+  await until("document.body.innerText.includes('No agents connected')");
   assert.equal(await run("document.body.innerText.includes('Test client')"), false);
   await assert.rejects(agent("connection_status"), { code: 401 });
 });
 
-test("an external save updates the journal automatically and leaves the open draft intact", async (t) => {
+test("an external save updates the journal automatically and leaves the open inline draft intact", async (t) => {
   const { origin, db, run, until, fill } = await journal(t, 1024);
   const agent = await remote(t, origin, db);
   const save = async (label) => {
-    const { draft_id } = await agent("preview_meal", { ...meal, label });
+    const { draft_id } = await agent("preview_meal", { ...groupedMeal, label });
     await agent("save_meal", { draft_id, confirmed: true });
   };
   await save("Agent lunch");
@@ -711,40 +611,40 @@ test("an external save updates the journal automatically and leaves the open dra
   await wait(15000);
   await until("document.body.innerText.includes('Agent snack')");
   await run("document.querySelector('#add').click()");
-  await until("document.querySelector('#label')");
-  await fill("label", "My unsaved snack");
+  await until("document.querySelector('#food0')");
+  await fill("food0", "My unsaved snack");
   await save("Agent dinner");
   await run("window.dispatchEvent(new Event('focus'))");
   await wait(250);
-  assert.equal(await run("document.querySelector('#label').value"), "My unsaved snack");
+  assert.equal(await run("document.querySelector('#food0').value"), "My unsaved snack");
 });
 
 test("discard, time zone and sign-out keep a safe first action", async (t) => {
-  const { run, until, fill, point, click, db } = await journal(t, 360);
+  const { run, until, fill, pickZone, point, click, db } = await journal(t, 360);
   await run("document.querySelector('#add').click()");
-  await until("document.querySelector('#label')");
-  await fill("label", "Unsaved meal");
-  await run("document.querySelector('dialog .actions button').click()");
-  await until(`${title} === 'Discard changes?'`);
-  assert.equal(await run("document.activeElement.textContent"), "Keep editing");
+  await until("document.querySelector('#food0')");
+  await fill("food0", "Unsaved food");
+  await run("document.querySelector('#cancel-entry').click()");
+  await until("document.body.innerText.includes('Discard changes?')");
+  await until("document.activeElement.textContent.trim() === 'Keep editing'");
   assert.equal(await run(`${action}.disabled`), true);
-  await click(await point("Discard changes"));
-  await until("!document.querySelector('dialog') && !history.state?.editing");
+  await click(await point("Discard"));
+  await until("!document.querySelector('.food-form') && document.querySelector('#add:enabled')");
   await run("document.querySelector('#nav-settings').click()");
   await until("document.querySelector('#zone')");
-  await fill("zone", "Asia/Tokyo");
+  await pickZone("Asia/Tokyo");
   for (const [open, confirm] of [
-    ["Review change", "Change time zone"],
+    ["Change", "Change time zone"],
     ["Sign out", "Sign out"],
   ]) {
     await run(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim() === "${open}").click()`);
-    assert.equal(await run("document.activeElement.textContent"), "Cancel");
+    await until("document.activeElement.textContent.trim() === 'Cancel'");
     assert.equal(await run(`${action}.disabled`), true);
     const next = await point(confirm);
     assert.equal((await db("profile_get")).timezone, "UTC");
     if (open === "Sign out") await click(next);
     else await run("document.activeElement.click()");
-    await until("!document.querySelector('dialog')");
+    await until("!document.querySelector('.teddy-dialog')");
   }
   await until("document.body.innerText.includes('Continue with')");
 });
@@ -765,7 +665,7 @@ test("the saved and system palettes apply before the app bundle loads", async (t
     assert.equal(await run("document.getElementById('root').childElementCount"), 0);
     assert.equal(
       await run("getComputedStyle(document.body).backgroundColor"),
-      expected === "dark" ? "rgb(17, 29, 26)" : "rgb(250, 248, 242)",
+      expected === "dark" ? "rgb(40, 40, 40)" : "rgb(246, 241, 228)",
     );
   }
 });

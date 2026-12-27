@@ -85,7 +85,7 @@ test("the built privacy notice shares the journal stylesheet and only loads the 
   const stylesheet = home.match(/href="\/assets\/[^"]+\.css"/)[0];
   assert.ok(privacy.includes(stylesheet));
   assert.deepEqual(privacy.match(/<script\b[^>]*>/g), ['<script src="/theme.js">']);
-  assert.match(privacy, /<h1>Privacy in Calorie Tracker<\/h1>/);
+  assert.match(privacy, /<h1[^>]*>Privacy in Calorie Tracker<\/h1>/);
   assert.match(privacy.replace(/\s+/g, " "), /Agents you approve can read your goal and daily progress/);
   assert.match(privacy, /<strong>Clear goal<\/strong>/);
   assert.match(privacy, /<code>openid<\/code>/);

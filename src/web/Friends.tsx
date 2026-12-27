@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   friendName,
   type Friend,
@@ -6,8 +6,19 @@ import {
   type FriendPreview,
   type FriendReceipt,
 } from "../shared/friends.js";
-import { ConfirmButton, Heading, Modal, Notice, pretty, type Client } from "./ui.js";
-import { Icon } from "./Icon.js";
+import { ConfirmButton, PageHead, PageTitle, IconButton, Notice, type Client } from "./ui.js";
+import { pretty } from "./format.js";
+import { Button } from "@/components/teddyui/button";
+import { Heading } from "@/components/teddyui/text";
+import { Input } from "@/components/teddyui/input";
+import { Icon } from "@/components/teddyui/icon";
+import {
+  Dialog as TeddyDialog,
+  DialogHeader,
+  DialogContent,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/teddyui/dialog";
 
 type Props = { db: Client; online: boolean; selected: string | undefined; select: (id: string) => void };
 type Peer = FriendList["requests"][number];
@@ -22,6 +33,47 @@ const operation = () => ({ operation_id: crypto.randomUUID() });
 const change = ({ id, version }: Friend) => ({ id, version, ...operation() });
 const status = (f: Friend) =>
   f.outgoing ? (f.incoming ? "Both share" : "You share") : f.incoming ? "Shares with you" : "Neither shares";
+
+function FriendDialog({
+  title,
+  cancel,
+  busy,
+  actions,
+  children,
+}: {
+  title: string;
+  cancel: () => void;
+  busy: boolean;
+  actions: ReactNode;
+  children: ReactNode;
+}) {
+  const first = useRef<HTMLButtonElement>(null);
+  return (
+    <TeddyDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) cancel();
+      }}
+    >
+      <DialogContent
+        className="friend-dialog"
+        showClose={!busy}
+        initialFocus={() => document.querySelector<HTMLInputElement>(".friend-dialog input") ?? first.current}
+      >
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        {children}
+        <DialogFooter>
+          <Button variant="outline" ref={first} disabled={busy} onClick={cancel}>
+            Cancel
+          </Button>
+          {actions}
+        </DialogFooter>
+      </DialogContent>
+    </TeddyDialog>
+  );
+}
 
 function Week({ days, title }: { days: FriendPreview["days"]; title: string }) {
   const max = Math.max(1, ...days.map((d) => d.kcal ?? 0));
@@ -90,8 +142,11 @@ function History({ db, peer, lost }: { db: Client; peer: Friend; lost: () => voi
   }, [db, peer.id, retry, lost]);
   if (failed)
     return (
-      <Notice kind="warn">
-        Couldn’t verify access. <button onClick={() => setRetry((n) => n + 1)}>Retry</button>
+      <Notice kind="warning">
+        Couldn’t verify access.{" "}
+        <Button variant="link" onClick={() => setRetry((n) => n + 1)}>
+          Retry
+        </Button>
       </Notice>
     );
   return days ? (
@@ -110,11 +165,11 @@ function Code({ invite }: { invite: Invite }) {
     <div className="stack tight">
       <label>
         Your one-use code
-        <input readOnly value={invite.code} onFocus={(e) => e.target.select()} />
+        <Input readOnly value={invite.code} onFocus={(e) => e.target.select()} />
       </label>
       <p>Send privately to someone you know. This code won’t appear again after you leave.</p>
-      <button
-        className="outline"
+      <Button
+        variant="outline"
         onClick={async () => {
           try {
             await navigator.clipboard.writeText(text);
@@ -125,7 +180,7 @@ function Code({ invite }: { invite: Invite }) {
         }}
       >
         Copy code and instructions
-      </button>
+      </Button>
       <span role="status">{message}</span>
     </div>
   );
@@ -366,29 +421,32 @@ export default function Friends({ db, online, selected, select }: Props) {
         : false;
   return (
     <section className="friends">
-      <Heading
-        right={
-          <button
-            className="outline"
+      <PageHead
+        title={<PageTitle>Friends</PageTitle>}
+        sub="Choose who can see your daily calorie estimates."
+        nav={null}
+        actions={
+          <IconButton
+            icon="refresh"
+            label="Refresh friends"
             disabled={busy || !available}
             onClick={() => {
               setMessage("");
               void refresh();
             }}
-          >
-            <Icon name="refresh" /> Refresh
-          </button>
+          />
         }
-      >
-        Friends
-      </Heading>
+      />
       {!enabled && (
-        <Notice kind="warn">Sharing is paused. You can still stop sharing, remove or block.</Notice>
+        <Notice kind="warning">Sharing is paused. You can still stop sharing, remove or block.</Notice>
       )}
       <div role="status">{message && <Notice>{message}</Notice>}</div>
       {available && failed && (
-        <Notice kind="warn">
-          Couldn’t load friends. <button onClick={() => void refresh()}>Retry</button>
+        <Notice kind="warning">
+          Couldn’t load friends.{" "}
+          <Button variant="link" onClick={() => void refresh()}>
+            Retry
+          </Button>
         </Notice>
       )}
       {available && !failed && !data && (
@@ -401,21 +459,21 @@ export default function Friends({ db, online, selected, select }: Props) {
           <aside className="stack">
             {enabled && (
               <div className="row">
-                <button className="primary" disabled={busy} onClick={() => setDialog({ kind: "invite" })}>
-                  <Icon name="add" />
+                <Button variant="default" disabled={busy} onClick={() => setDialog({ kind: "invite" })}>
+                  <Icon name="plus" />
                   Create code
-                </button>
-                <button className="outline" disabled={busy} onClick={() => setDialog({ kind: "request" })}>
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => setDialog({ kind: "request" })}>
                   Enter code
-                </button>
+                </Button>
               </div>
             )}
             {data.invite && (
               <div className="stack tight">
                 {invite && invite.id === data.invite.id && <Code invite={invite} />}
                 <p>Code expires {new Date(data.invite.expires_at).toLocaleString()}</p>
-                <button
-                  className="outline"
+                <Button
+                  variant="outline"
                   disabled={busy}
                   onClick={() =>
                     apply(
@@ -425,7 +483,7 @@ export default function Friends({ db, online, selected, select }: Props) {
                   }
                 >
                   Cancel code
-                </button>
+                </Button>
               </div>
             )}
             {receipt && (
@@ -434,7 +492,8 @@ export default function Friends({ db, online, selected, select }: Props) {
                   Compare <strong>{receipt.phrase}</strong> privately with the person who sent the code. Only
                   an accepted request appears in your friends list.
                 </p>
-                <button
+                <Button
+                  variant="outline"
                   disabled={busy}
                   onClick={() =>
                     apply(
@@ -447,37 +506,42 @@ export default function Friends({ db, online, selected, select }: Props) {
                   }
                 >
                   Withdraw request
-                </button>
+                </Button>
               </Notice>
             )}
             {enabled && data.requests.length > 0 && (
               <section>
-                <h2>Requests</h2>
+                <Heading level={2} size={4}>
+                  Requests
+                </Heading>
                 {data.requests.map((r) => (
                   <div className="between friend-row" key={r.id}>
                     <span>
                       {r.name} · {r.phrase}
                     </span>
-                    <button
-                      className="outline"
+                    <Button
+                      variant="outline"
                       disabled={busy}
                       onClick={() => setDialog({ kind: "review", peer: r })}
                     >
                       Review
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </section>
             )}
             <section className="stack tight">
-              <h2>Your friends</h2>
+              <Heading level={2} size={4}>
+                Your friends
+              </Heading>
               {data.friends.length === 0 && (
-                <p className="muted">Add someone with a private code. Your journal stays private.</p>
+                <p className="quiet">Add someone with a private code. Your journal stays private.</p>
               )}
               {data.friends.map((f) => (
-                <button
+                <Button
                   key={f.id}
                   id={"friend-" + f.id}
+                  variant="ghost"
                   className="friend-row"
                   aria-current={selected === f.id ? "true" : undefined}
                   disabled={busy}
@@ -488,8 +552,8 @@ export default function Friends({ db, online, selected, select }: Props) {
                     <small>{f.phrase}</small>
                   </span>
                   <span>{status(f)}</span>
-                  <Icon name="next" />
-                </button>
+                  <Icon name="chevron-right" />
+                </Button>
               ))}
             </section>
             <details>
@@ -501,9 +565,13 @@ export default function Friends({ db, online, selected, select }: Props) {
                     {p.name} · {p.phrase}
                   </span>
                   {enabled && (
-                    <button disabled={busy} onClick={() => setDialog({ kind: "unblock", peer: p })}>
+                    <Button
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => setDialog({ kind: "unblock", peer: p })}
+                    >
                       Unblock
-                    </button>
+                    </Button>
                   )}
                 </div>
               ))}
@@ -512,27 +580,29 @@ export default function Friends({ db, online, selected, select }: Props) {
           <div className="stack friend-detail" id="friend-detail" tabIndex={-1}>
             {selected && (
               <div>
-                <button disabled={busy} onClick={() => history.back()}>
-                  <Icon name="prev" />
+                <Button variant="outline" disabled={busy} onClick={() => history.back()}>
+                  <Icon name="arrow-left" />
                   Back to friends
-                </button>
+                </Button>
               </div>
             )}
             {!selected ? (
-              <p className="muted">Choose a friend to see sharing options.</p>
+              <p className="quiet">Choose a friend to see sharing options.</p>
             ) : !peer ? (
               <p role="status">This friendship is no longer available.</p>
             ) : (
               <>
                 <div>
-                  <h2>{peer.name}</h2>
-                  <p className="muted">Unverified name · {peer.phrase}</p>
+                  <Heading level={2} size={4}>
+                    {peer.name}
+                  </Heading>
+                  <p className="quiet">Unverified name · {peer.phrase}</p>
                 </div>
                 <div className="between friend-row">
                   <strong>{peer.outgoing ? "You share your week" : "Your week is private"}</strong>
                   {peer.outgoing ? (
-                    <button
-                      className="outline"
+                    <Button
+                      variant="outline"
                       disabled={busy}
                       onClick={() =>
                         apply(
@@ -542,12 +612,12 @@ export default function Friends({ db, online, selected, select }: Props) {
                       }
                     >
                       Stop sharing
-                    </button>
+                    </Button>
                   ) : (
                     enabled && (
-                      <button className="primary" disabled={busy} onClick={() => preview(peer)}>
+                      <Button variant="default" disabled={busy} onClick={() => preview(peer)}>
                         Share my week
-                      </button>
+                      </Button>
                     )
                   )}
                 </div>
@@ -557,25 +627,29 @@ export default function Friends({ db, online, selected, select }: Props) {
                       <History key={peer.id} db={db} peer={peer} lost={lost} />
                     ) : (
                       <div>
-                        <button className="outline" disabled={busy} onClick={() => setReading(true)}>
+                        <Button variant="outline" disabled={busy} onClick={() => setReading(true)}>
                           View history
-                        </button>
+                        </Button>
                       </div>
                     )
                   ) : (
                     <p>{peer.name} hasn’t shared a week.</p>
                   ))}
                 <div className="row friend-row">
-                  <button disabled={busy} onClick={() => setDialog({ kind: "remove", peer })}>
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setDialog({ kind: "remove", peer })}
+                  >
                     Remove
-                  </button>
-                  <button
-                    className="danger-ink"
+                  </Button>
+                  <Button
+                    variant="destructive"
                     disabled={busy}
                     onClick={() => setDialog({ kind: "block", peer })}
                   >
                     Block
-                  </button>
+                  </Button>
                 </div>
               </>
             )}
@@ -583,29 +657,26 @@ export default function Friends({ db, online, selected, select }: Props) {
         </div>
       )}
       {dialog && available && (
-        <Modal
+        <FriendDialog
           title={titles[dialog.kind]}
           cancel={cancel}
           busy={busy}
           actions={
             <>
-              <button data-first disabled={busy} onClick={cancel}>
-                Cancel
-              </button>
               {dialog.kind === "review" ? (
                 <>
-                  <button disabled={busy} onClick={() => decide(dialog.peer.id, "decline")}>
+                  <Button variant="outline" disabled={busy} onClick={() => decide(dialog.peer.id, "decline")}>
                     Decline
-                  </button>
+                  </Button>
                   <ConfirmButton
-                    className="danger-ink"
+                    variant="destructive"
                     disabled={busy}
                     onClick={() => decide(dialog.peer.id, "block")}
                   >
                     Block
                   </ConfirmButton>
                   <ConfirmButton
-                    className="primary"
+                    variant="default"
                     disabled={busy}
                     onClick={() => decide(dialog.peer.id, "accept")}
                   >
@@ -614,7 +685,7 @@ export default function Friends({ db, online, selected, select }: Props) {
                 </>
               ) : (
                 <ConfirmButton
-                  className={dialog.kind === "block" || dialog.kind === "remove" ? "danger" : "primary"}
+                  variant={dialog.kind === "block" || dialog.kind === "remove" ? "destructive" : "default"}
                   disabled={busy || invalid}
                   onClick={submit}
                 >
@@ -633,7 +704,7 @@ export default function Friends({ db, online, selected, select }: Props) {
               {dialog.kind === "request" && (
                 <label>
                   One-use code
-                  <input
+                  <Input
                     autoComplete="off"
                     spellCheck={false}
                     value={code}
@@ -643,7 +714,7 @@ export default function Friends({ db, online, selected, select }: Props) {
               )}
               <label>
                 Name for this friendship
-                <input data-first autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
+                <Input autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
               </label>
               <p className="small">Use 1–32 characters without links. Names are unverified.</p>
               {dialog.kind === "request" && code.trim() && !/^[\w-]{32}$/.test(code.trim()) && (
@@ -694,7 +765,7 @@ export default function Friends({ db, online, selected, select }: Props) {
           {dialog.kind === "unblock" && (
             <p>This clears your block only. It won’t restore a friendship or sharing.</p>
           )}
-        </Modal>
+        </FriendDialog>
       )}
     </section>
   );
