@@ -1,55 +1,110 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { local, total, type Meal } from "../shared/meal.js";
-import { Icon } from "./Icon.js";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { Alert, AlertAction, AlertDescription } from "@/components/teddyui/alert";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/teddyui/alert-dialog";
+import { Button, type ButtonProps } from "@/components/teddyui/button";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/teddyui/combobox";
+import { Icon, type IconName } from "@/components/teddyui/icon";
+import { Kbd } from "@/components/teddyui/kbd";
+import { Heading } from "@/components/teddyui/text";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/teddyui/tooltip";
+import { total, type Meal } from "../shared/meal.js";
+import { kcal, stamp } from "./format.js";
 export type { Client } from "./api.js";
-
-export const limitAdvice = "The app may be busy or you may have reached a usage limit. Try again later.";
 
 export function focus(id: string) {
   requestAnimationFrame(() => document.getElementById(id)?.focus());
 }
 
-export function Heading({ children, right }: { children: string; right?: ReactNode }) {
+export function PageTitle({ children, page }: { children: ReactNode; page?: string }) {
+  const mounted = useRef(false);
+  const topic = page ?? children;
+  // Announce a new page or access state, but not every date chosen from the toolbar.
   useLayoutEffect(() => {
-    document.getElementById("heading")?.focus({ preventScroll: true });
-  }, [children]);
+    if (mounted.current) document.getElementById("heading")?.focus({ preventScroll: true });
+    else mounted.current = true;
+  }, [topic]);
   return (
-    <div className="between title">
-      <h1 tabIndex={-1} id="heading">
-        {children}
-      </h1>
-      {right}
-    </div>
-  );
-}
-
-export function Notice({ children, kind = "" }: { children: ReactNode; kind?: "warn" | "bad" | "ok" | "" }) {
-  const tone = kind === "warn" ? "warning" : kind === "bad" ? "error" : "";
-  return (
-    <div className={"notice " + tone} role={kind === "bad" ? "alert" : undefined}>
+    <Heading level={1} size={2} id="heading" tabIndex={-1}>
       {children}
+    </Heading>
+  );
+}
+
+// The same header on every page: title, optional date navigation, then actions.
+export function PageHead({ title, sub, nav, actions }: Record<"title" | "sub" | "nav" | "actions", ReactNode>) {
+  return (
+    <div className="page-head">
+      <div className="page-title">
+        {title}
+        {sub && <p className="page-sub">{sub}</p>}
+      </div>
+      {nav && <div className="page-nav">{nav}</div>}
+      {actions && <div className="page-actions">{actions}</div>}
     </div>
   );
 }
 
-type DialogProps = {
-  title: string;
+export function Notice({
+  kind = "default",
+  action,
+  children,
+  ...props
+}: Omit<ComponentProps<"div">, "children"> & {
+  kind?: "default" | "success" | "warning" | "destructive";
+  action?: ReactNode;
   children: ReactNode;
-  actions: ReactNode;
-  cancel: () => void;
-  busy?: boolean;
-  wide?: boolean;
-};
+}) {
+  return (
+    <Alert variant={kind} {...props}>
+      <AlertDescription>{children}</AlertDescription>
+      {action && <AlertAction>{action}</AlertAction>}
+    </Alert>
+  );
+}
 
-type ConfirmProps = {
-  children: ReactNode;
-  className: string;
-  disabled?: boolean;
-} & ({ onClick: () => void; form?: never } | { form: string; onClick?: never });
+export function IconButton({
+  icon,
+  label,
+  shortcut,
+  ...props
+}: Omit<ButtonProps, "children"> & { icon: IconName; label: string; shortcut?: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<Button size="icon" variant="ghost" aria-label={label} {...props} />}>
+        <Icon name={icon} />
+      </TooltipTrigger>
+      <TooltipContent>
+        {label} {shortcut && <Kbd>{shortcut}</Kbd>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 // A new choice can appear under the finger that opened it. Touch clicks can
 // both have detail 1, even when a mouse would report a double-click.
-export function ConfirmButton({ children, className, disabled, onClick, form }: ConfirmProps) {
+export function ConfirmButton({ disabled, onClick, ...props }: Omit<ButtonProps, "onClick"> & { onClick: () => void }) {
   const [ready, setReady] = useState(false);
   const spacePressed = useRef(false);
   useEffect(() => {
@@ -57,11 +112,9 @@ export function ConfirmButton({ children, className, disabled, onClick, form }: 
     return () => window.clearTimeout(timer);
   }, []);
   return (
-    <button
-      type={form ? "submit" : "button"}
-      form={form}
-      className={className}
-      disabled={!ready || disabled}
+    <Button
+      {...props}
+      disabled={!ready || !!disabled}
       onKeyDown={(event) => {
         if (event.key === " " && !event.repeat) spacePressed.current = true;
       }}
@@ -76,211 +129,116 @@ export function ConfirmButton({ children, className, disabled, onClick, form }: 
       }}
       onClick={(event) => {
         if (event.detail > 1) event.preventDefault();
-        else onClick?.();
+        else onClick();
       }}
-    >
-      {children}
-    </button>
+    />
   );
 }
 
-export function Modal({ title, children, actions, cancel, busy = false, wide = false }: DialogProps) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const body = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    dialog.scrollTop = 0;
-    body.current!.scrollTop = 0;
-    const initial = dialog.querySelector<HTMLElement>("[data-first]");
-    if (initial) initial.focus();
-    else dialog.querySelector("h2")?.focus({ preventScroll: true });
-  }, [title]);
+type ConfirmProps = {
+  title: string;
+  description?: ReactNode;
+  children?: ReactNode;
+  /** The safe choice. It always has focus first. */
+  keep?: string;
+  action: string;
+  destructive?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+  cancel: () => void;
+  confirm: () => void;
+};
 
+export function Confirm(props: ConfirmProps) {
+  const { title, description, children, keep = "Cancel", action, destructive, busy = false, disabled } = props;
   return (
-    <dialog
-      className={wide ? "wide" : ""}
-      ref={ref}
-      aria-labelledby="dialog-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) cancel();
-      }}
-      onKeyDown={(event) => {
-        if (
-          event.repeat &&
-          ((event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement)) ||
-            (event.key === " " && event.target instanceof HTMLButtonElement))
-        ) {
-          event.preventDefault();
-          return;
-        }
-        if (event.key !== "Tab") return;
-        const stops = event.currentTarget.querySelectorAll<HTMLElement>(
-          "button:enabled, input:enabled, textarea:enabled, select:enabled",
-        );
-        const first = stops[0],
-          last = stops[stops.length - 1];
-        if (!first || !last) {
-          event.preventDefault();
-        } else if (
-          event.shiftKey &&
-          (document.activeElement === first || document.activeElement?.id === "dialog-title")
-        ) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
+    <AlertDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) props.cancel();
       }}
     >
-      <div
-        className="dialog-body stack"
-        ref={body}
-        onFocus={(event) => {
-          // Browsers may only reveal the caret when tabbing into a textarea.
-          if (event.target.matches("input, textarea, select, button:focus-visible")) {
-            event.target.scrollIntoView({ block: "nearest" });
-          }
-        }}
-      >
-        <div className="between">
-          <h2 id="dialog-title" tabIndex={-1}>
-            {title}
-          </h2>
-          <button type="button" className="icon" aria-label="Close" disabled={busy} onClick={cancel}>
-            <Icon name="close" />
-          </button>
-        </div>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          {description && <AlertDialogDescription render={<div />}>{description}</AlertDialogDescription>}
+        </AlertDialogHeader>
         {children}
-      </div>
-      {/* Never turn a clicked button into the next step's submitter during its default action. */}
-      <div className="actions" key={title}>
-        {actions}
-      </div>
-    </dialog>
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button variant="outline" disabled={busy} />}>{keep}</AlertDialogClose>
+          {/* A new title is a new decision, so it waits again. */}
+          <ConfirmButton
+            key={title}
+            variant={destructive ? "destructive" : "default"}
+            disabled={busy || !!disabled}
+            onClick={props.confirm}
+          >
+            {action}
+          </ConfirmButton>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
-}
-
-export function pretty(
-  day: string,
-  options: Intl.DateTimeFormatOptions = {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  },
-) {
-  return new Date(day + "T12:00Z").toLocaleDateString("en-US", { ...options, timeZone: "UTC" });
-}
-
-export function stamp(instant: string, zone: string, precise = false) {
-  const { date, time, offset } = local(instant, zone);
-  const seconds = instant.match(/T\d\d:\d\d(:\d\d(?:\.\d+)?)/)?.[1] ?? "";
-  return `${pretty(date)} · ${time}${precise ? seconds : seconds.slice(0, 3)} ${zone} (UTC${offset})`;
-}
-
-export function kcal(value: number) {
-  return Math.round(value).toLocaleString("en-US");
 }
 
 export function Estimate({ value }: { value: number }) {
   return (
     <span className="estimate">
-      <span className="sr">About {kcal(value)} kilocalories</span>
-      <span aria-hidden="true">
-        ≈{kcal(value)} <small>kcal</small>
-      </span>
+      <span className="teddy-sr-only">About {kcal(value)} kilocalories</span>
+      <span aria-hidden="true">≈{kcal(value)}</span>
     </span>
-  );
-}
-
-export function Items({ meal, precise = false }: { meal: Meal; precise?: boolean }) {
-  return (
-    <>
-      <div className="foods">
-        {meal.items.map((item, i) => (
-          <div key={i}>
-            <span>{item.food}</span>
-            <span className="muted">{item.portion}</span>
-            <span>
-              <span className="sr">Estimated </span>
-              {precise ? item.kcal : kcal(item.kcal)} kcal
-            </span>
-          </div>
-        ))}
-      </div>
-      {meal.notes && <p className="note muted">{meal.notes}</p>}
-    </>
   );
 }
 
 export function Review({ meal, zone }: { meal: Meal; zone: string }) {
   return (
-    <div className="stack tight">
-      <h3>{meal.label}</h3>
-      <p className="small">{stamp(meal.occurred_at, zone, true)}</p>
-      <Items meal={meal} precise />
-      <div className="between review-total">
-        <b>Estimate</b>
-        <Estimate value={total(meal)} />
-      </div>
+    <div className="review">
+      <strong>{meal.label}</strong>
+      <span className="quiet mono">{stamp(meal.occurred_at, zone, true)}</span>
+      <ul className="review-items">
+        {meal.items.map((item, i) => (
+          <li key={i}>
+            <span>
+              {item.food} <span className="quiet">{item.portion}</span>
+            </span>
+            <span className="mono">{item.kcal} kcal</span>
+          </li>
+        ))}
+        <li className="review-total">
+          <span>Total</span>
+          <Estimate value={total(meal)} />
+        </li>
+      </ul>
+      {meal.notes && <p className="note">{meal.notes}</p>}
     </div>
   );
 }
 
 const zones = ["UTC", ...Intl.supportedValuesOf("timeZone")];
-export function ZoneField({
-  value,
-  change,
-  error,
-}: {
-  value: string;
-  change: (zone: string) => void;
-  error?: string;
-}) {
+
+// Goes inside a Field, which supplies the label and the error.
+export function ZoneInput({ value, change }: { value: string; change: (zone: string) => void }) {
+  // Browsers can report an older alias that is missing from their own list.
+  const [items] = useState(() => (!value || zones.includes(value) ? zones : [value, ...zones]));
   return (
-    <div className="stack tight">
-      <label htmlFor="zone">Time zone</label>
-      <input
+    <Combobox items={items} value={value || null} onValueChange={(next) => change(next ?? "")} autoHighlight>
+      <ComboboxInput
         id="zone"
-        list="zones"
-        required
-        value={value}
-        autoComplete="off"
+        placeholder="Search by city or UTC"
         spellCheck={false}
-        aria-invalid={!!error}
-        aria-describedby={error ? "zone-error" : "zone-hint"}
-        onFocus={(e) => e.target.select()}
-        onChange={(e) => change(e.target.value)}
+        onFocus={(event) => event.currentTarget.select()}
       />
-      <datalist id="zones">
-        {zones.map((z) => (
-          <option key={z} value={z} />
-        ))}
-      </datalist>
-      <p className="small" id="zone-hint">
-        Search by city, or choose UTC.
-      </p>
-      {error && (
-        <Notice kind="bad">
-          <span id="zone-error">{error}</span>
-        </Notice>
-      )}
-    </div>
+      <ComboboxContent>
+        <ComboboxEmpty>No time zone found.</ComboboxEmpty>
+        <ComboboxList>
+          {(zone: string) => (
+            <ComboboxItem key={zone} value={zone}>
+              {zone}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
   );
 }
 
-export function validZone(zone: string) {
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: zone });
-    return zone === "UTC" || zone.includes("/");
-  } catch {
-    return false;
-  }
-}

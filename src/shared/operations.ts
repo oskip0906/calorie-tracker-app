@@ -1,3 +1,4 @@
+import { friends } from "./friends.js";
 import { z } from "zod";
 import { instant, mealSchema, plain } from "./validation.js";
 
@@ -78,6 +79,7 @@ const goal = z.strictObject({
 const ticket = z.strictObject({ ticket: opaque });
 const redirect = z.strictObject({ redirect_uri: z.string() });
 export const browser = {
+  ...friends,
   ...journal,
   goal_get: { input: empty, output: goal },
   goal_set: { input: goal, output: goal },

@@ -1,0 +1,132 @@
+.friends,
+:is(.friends, .friend-dialog) :is(.stack, label) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+}
+.friends > [role="status"]:empty {
+  display: none;
+}
+:is(.friends, .friend-dialog) {
+  & :is(.tight, label) {
+    gap: 8px;
+  }
+  & .teddy-button {
+    min-height: 44px;
+    height: auto;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+.friends-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
+  gap: 24px;
+  align-items: start;
+}
+.friend-detail {
+  border-left: 1px solid var(--border);
+  padding-left: 24px;
+  outline: 0;
+}
+.friends {
+  & :is(.row, .between) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  & .between {
+    justify-content: space-between;
+  }
+  & .friend-row {
+    border-top: 1px solid var(--border);
+    padding-block: 12px;
+    font-size: var(--text-sm);
+  }
+  & button.friend-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    text-align: left;
+    justify-content: stretch;
+    padding-inline: 8px;
+    gap: 8px;
+    &[aria-current] {
+      background: var(--muted);
+    }
+  }
+  & summary {
+    cursor: pointer;
+    padding-block: 12px;
+  }
+}
+.friends small,
+.shared-week small {
+  display: block;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}
+.shared-week {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  & caption {
+    text-align: left;
+    font-weight: 600;
+    padding-bottom: 8px;
+  }
+  & :is(td, th) {
+    text-align: left;
+    padding-block: 8px;
+    border-bottom: 1px solid var(--border);
+    &:last-child {
+      text-align: right;
+    }
+    &:nth-child(2) {
+      width: 40%;
+      padding-inline: 12px;
+    }
+  }
+  & svg {
+    display: block;
+    width: 100%;
+    height: 6px;
+    fill: var(--primary);
+  }
+  & .shared-track {
+    fill: var(--muted);
+  }
+}
+@media (max-width: 860px) {
+  .teddy-top-bar-nav:has(#nav-friends) .teddy-top-bar-link {
+    padding-inline: 8px;
+    & .teddy-icon {
+      display: none;
+    }
+  }
+}
+@media (max-width: 759px) {
+  .friends-grid {
+    grid-template-columns: minmax(0, 1fr);
+    &.chosen > aside,
+    &:not(.chosen) > .friend-detail {
+      display: none;
+    }
+  }
+  .friend-detail {
+    border: 0;
+    padding: 0;
+  }
+}
+@media (max-width: 420px) {
+  .friend-dialog {
+    padding: 16px;
+    gap: 12px;
+  }
+  .shared-week :is(th, td):nth-child(2) {
+    width: 24%;
+    padding-inline: 6px;
+  }
+}

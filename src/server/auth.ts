@@ -1,3 +1,4 @@
+import { friendAccess } from "./friendAccess.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { EncryptJWT, jwtDecrypt } from "jose";
@@ -191,6 +192,7 @@ export function createAuth(settings: Settings) {
   function checkOrigin(req: Request, res: Response, next: NextFunction) {
     if (
       req.get("X-Agent-Token") !== undefined ||
+      req.get("X-Server-Key") !== undefined ||
       (req.headers.origin && req.headers.origin !== origin) ||
       !["same-origin", "none"].includes(req.get("Sec-Fetch-Site") ?? "none")
     ) {
@@ -256,6 +258,7 @@ export function createAuth(settings: Settings) {
       current
         ? {
             authenticated: true,
+            friends: friendAccess(settings, current.subject)?.mode,
             csrf: current.csrf,
             expires_at: new Date(current.tokenExpires * 1000).toISOString(),
           }
@@ -273,6 +276,7 @@ export function createAuth(settings: Settings) {
     if (
       req.headers.origin !== origin ||
       req.get("X-Agent-Token") !== undefined ||
+      req.get("X-Server-Key") !== undefined ||
       !/^[a-f0-9]{64}$/.test(csrf) ||
       !timingSafeEqual(Buffer.from(csrf), Buffer.from(current.csrf))
     ) {
@@ -306,6 +310,8 @@ export function createAuth(settings: Settings) {
     }
     return {
       idToken: current.token,
+      sessionId: current.sid,
+      subject: current.subject,
       // The gateway may observe expiry first. Never exchange twice in one request.
       async onRejection() {
         if (current !== stored || !current.refresh) return;

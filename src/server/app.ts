@@ -1,4 +1,6 @@
 import express, { type ErrorRequestHandler, type Express, type RequestHandler } from "express";
+import { friends } from "../shared/friends.js";
+import { createFriends } from "./friends.js";
 import { createAuth } from "./auth.js";
 import type { Settings } from "./config.js";
 import { createGatewayClient } from "./gateway.js";
@@ -19,6 +21,7 @@ function createRuntime(settings: Settings) {
   return {
     host: new URL(settings.APP_ORIGIN).host,
     gateway,
+    social: createFriends(settings, gateway),
     oauth: createOAuth(settings, journalAdapter(gateway)),
     auth: createAuth(settings),
   };
@@ -34,7 +37,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
   app.use((_req, res, next) => {
     res.set({
       "Content-Security-Policy":
-        "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        "default-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
@@ -64,21 +67,36 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
   );
   app.post("/api/logout", checkRequest, parseJson, (req, res) => runtime().auth.logout(req, res));
   app.route("/api/browser/:name").post(checkRequest, parseJson, async (req, res) => {
-    const { auth, oauth } = runtime();
+    const { auth, oauth, social } = runtime();
     const identity = await auth.authorizeBrowser(req, res);
     if (!identity) return;
     const name = req.params.name;
-    let result = await oauth.browserCall(name, req.body, identity.idToken);
+    const call = (token: string) =>
+      Object.hasOwn(friends, name)
+        ? social(name, req.body, token, identity.sessionId, identity.subject)
+        : oauth.browserCall(name, req.body, token);
+    let result = await call(identity.idToken);
     if (result.status === 401) {
       const idToken = await identity.onRejection();
       if (idToken) {
         // Only repeat known reads. Leave every mutation unconfirmed for the
         // caller to reconcile, even when the session has recovered.
-        if (!["profile_get", "meal_get", "goal_get", "history", "grants_list"].includes(name)) {
+        if (
+          ![
+            "profile_get",
+            "meal_get",
+            "goal_get",
+            "history",
+            "grants_list",
+            "friends_list",
+            "friend_preview",
+            "friend_history",
+          ].includes(name)
+        ) {
           res.status(502).json({ error: "unavailable" });
           return;
         }
-        result = await oauth.browserCall(name, req.body, idToken);
+        result = await call(idToken);
       }
       if (result.status === 401) identity.clear();
     }

@@ -6,15 +6,16 @@ import { journalReads } from "./journalReads.js";
 type Methods = typeof browser;
 type Reply<T> =
   | { error: false; status: 200; data: T }
-  | { error: true; status: number; data: null; code?: "full" };
+  | { error: true; status: number; data: null; code?: "full" | "removed" };
 
-export type Session = { authenticated: true; csrf: string; expires_at: string };
+export type Session = { authenticated: true; friends?: "on" | "revoke"; csrf: string; expires_at: string };
 
 // Coordinate cookie updates across tabs, even if requests hit different app
 // instances. Ordinary operations can run together. Sign-out waits for any
 // in-flight Set-Cookie, and a second tab checks the newly rotated cookie.
 function sessionFetch(path: string, options: RequestInit, exclusive = true) {
-  const signal = AbortSignal.timeout(12000);
+  const timeout = AbortSignal.timeout(12000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const send = () => fetch(path, { ...options, signal });
   if (typeof window === "undefined" || !navigator.locks) return send();
   const mode = exclusive ? "exclusive" : "shared";
@@ -68,7 +69,7 @@ export function createClient(
       }));
   }
 
-  async function post<T>(path: string, input: object): Promise<Reply<T>> {
+  async function post<T>(path: string, input: object, signal?: AbortSignal): Promise<Reply<T>> {
     try {
       const logout = path === "/api/logout";
       if (!logout && (checking || Date.now() >= deadline) && !(await verify()))
@@ -85,6 +86,7 @@ export function createClient(
           cache: "no-store",
           headers: { "Content-Type": "application/json", "X-CSRF-Token": session.csrf },
           body: JSON.stringify(input),
+          ...(signal && { signal }),
         },
         logout || deadline - Date.now() <= 60000,
       );
@@ -95,6 +97,12 @@ export function createClient(
       }
       if (path === "/api/browser/profile_set" && (await profileFull(response)))
         return { error: true, status: 409, data: null, code: "full" };
+      if (
+        path === "/api/browser/friend_block" &&
+        response.status === 409 &&
+        (await response.json()).error === "removed"
+      )
+        return { error: true, status: 409, data: null, code: "removed" };
       if (!response.ok) return { error: true, status: response.status, data: null };
       const data = await response.json();
       if (!data || response.status !== 200 || !active()) throw Error();
@@ -104,7 +112,11 @@ export function createClient(
     }
   }
 
-  async function rpc<K extends keyof Methods>(operation: K, input: z.input<Methods[K]["input"]>) {
+  async function rpc<K extends keyof Methods>(
+    operation: K,
+    input: z.input<Methods[K]["input"]>,
+    signal?: AbortSignal,
+  ) {
     const invalidate =
       operation === "profile_set" || operation === "goal_set"
         ? journal.clear
@@ -114,12 +126,13 @@ export function createClient(
     // Even a lost reply can mean the write committed. Discard reads made
     // before or during the change, including those for other dates.
     invalidate?.();
-    const result = await post<z.output<Methods[K]["output"]>>("/api/browser/" + operation, input);
+    const result = await post<z.output<Methods[K]["output"]>>("/api/browser/" + operation, input, signal);
     invalidate?.();
     return result;
   }
 
   return {
+    friendsMode: session.friends,
     verify,
     journal,
     // Keep confirmed revocations across visits to Agents in this login.
