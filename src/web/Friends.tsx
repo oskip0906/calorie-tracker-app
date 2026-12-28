@@ -11,6 +11,7 @@ import { Dialog, DialogHeader, DialogContent, DialogTitle, DialogFooter } from "
 type Props = { db: Client; online: boolean; selected: string | undefined; select: (id: string) => void };
 const labels = {
   username: "Save username",
+  leave: "Remove username",
   request: "Send request",
   accept: "Accept request",
   decline: "Decline",
@@ -21,7 +22,8 @@ const labels = {
 };
 type Action =
   | { kind: "username" | "request" }
-  | { kind: Exclude<keyof typeof labels, "username" | "request">; peer: Friend };
+  | { kind: "leave"; membership: string }
+  | { kind: Exclude<keyof typeof labels, "username" | "request" | "leave">; peer: Friend };
 
 function Consent() {
   return (
@@ -183,12 +185,15 @@ export default function Friends({ db, online, selected, select }: Props) {
     setBusy(true);
     setMessage("");
     const operation_id = crypto.randomUUID();
-    const result =
-      "peer" in action
-        ? await db.rpc(`friend_${action.kind}`, { id: action.peer.id, operation_id })
-        : action.kind === "username"
-          ? await db.rpc("friend_username", { name, previous: data.username, operation_id })
-          : await db.rpc("friend_request", { name, from: data.username!, operation_id });
+    const submit = () => {
+      if ("peer" in action) return db.rpc(`friend_${action.kind}`, { id: action.peer.id, operation_id });
+      if (action.kind === "leave")
+        return db.rpc("friend_leave", { membership: action.membership, operation_id });
+      if (action.kind === "username")
+        return db.rpc("friend_username", { name, previous: data.username, operation_id });
+      return db.rpc("friend_request", { name, from: data.username!, operation_id });
+    };
+    const result = await submit();
     sending.current = false;
     setBusy(false);
     try {
@@ -205,6 +210,8 @@ export default function Friends({ db, online, selected, select }: Props) {
       setMessage(
         {
           username: "Username saved.",
+          leave:
+            "Username removed. Sharing ended and your Friends copy was deleted. Your journal is unchanged.",
           request: "Request sent.",
           accept: "You’re friends. You can now view each other’s history.",
           decline: "Request declined.",
@@ -217,6 +224,8 @@ export default function Friends({ db, online, selected, select }: Props) {
     } else if (result.code === "removed") setMessage("Connection removed. The block couldn’t be saved.");
     else if (result.status === 409 && action.kind === "username")
       setMessage("Username unavailable or changed. Check your username and try again.");
+    else if (result.status === 409 && action.kind === "leave")
+      setMessage("Your username changed. Nothing was removed. Check the refreshed list.");
     else if (result.status === 409 && action.kind === "request")
       setMessage("Couldn’t send a request. Check the exact username and your requests.");
     else if (result.status === 429) setMessage("Limit reached. Try again later.");
@@ -228,6 +237,7 @@ export default function Friends({ db, online, selected, select }: Props) {
     await refresh();
   }
   const username = data?.username;
+  const membership = data?.membership;
   const kind = dialog?.kind;
   const editing = kind === "username" || kind === "request";
   const invalid = editing && !friendName.safeParse(name).success;
@@ -287,7 +297,10 @@ export default function Friends({ db, online, selected, select }: Props) {
         }
       />
       {!enabled && (
-        <Notice kind="warning">History is paused. You can still close requests, unfriend or block.</Notice>
+        <Notice kind="warning">
+          History is paused.
+          {username && " You can still close requests, unfriend, block or remove your username."}
+        </Notice>
       )}
       <div role="status" ref={feedback} tabIndex={-1}>
         {message && <Notice>{message}</Notice>}
@@ -359,32 +372,42 @@ export default function Friends({ db, online, selected, select }: Props) {
           <div className="friends-grid">
             <aside className="stack">
               <div className="friend-progress stack tight">
-                <Heading size={4}>{username ? "Your username" : "Choose your username"}</Heading>
-                {username ? (
-                  <div className="between">
+                <Heading size={4}>{!username && enabled ? "Choose your username" : "Your username"}</Heading>
+                {username && membership ? (
+                  <>
                     <strong>@{username}</strong>
-                    {enabled && (
+                    <div className="row">
+                      {enabled && (
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => {
+                            setName(username);
+                            setDialog({ kind: "username" });
+                          }}
+                        >
+                          Edit username
+                        </Button>
+                      )}
                       <Button
-                        variant="outline"
+                        variant="ghost"
+                        className="friend-leave"
                         disabled={busy}
-                        onClick={() => {
-                          setName(username);
-                          setDialog({ kind: "username" });
-                        }}
+                        onClick={() => setDialog({ kind: "leave", membership })}
                       >
-                        Edit username
+                        Remove username
                       </Button>
-                    )}
-                  </div>
+                    </div>
+                  </>
+                ) : enabled ? (
+                  <>
+                    <p>People who know your exact username can send you a request.</p>
+                    <Button disabled={busy} onClick={() => setDialog({ kind: "username" })}>
+                      Set username
+                    </Button>
+                  </>
                 ) : (
-                  enabled && (
-                    <>
-                      <p>People who know your exact username can send you a request.</p>
-                      <Button disabled={busy} onClick={() => setDialog({ kind: "username" })}>
-                        Set username
-                      </Button>
-                    </>
-                  )
+                  <p>No active username. Your journal is private.</p>
                 )}
               </div>
               {username && enabled && (
@@ -420,10 +443,12 @@ export default function Friends({ db, online, selected, select }: Props) {
               {!data.friends.length && (
                 <>
                   <p>No friends yet.</p>
-                  <p className="page-sub">
-                    When someone accepts, you’ll both see past and new meals, daily totals and today’s goal
-                    progress. Notes stay private.
-                  </p>
+                  {enabled && (
+                    <p className="page-sub">
+                      When someone accepts, you’ll both see past and new meals, daily totals and today’s goal
+                      progress. Notes stay private.
+                    </p>
+                  )}
                 </>
               )}
               {data.friends.map((person) => (
@@ -453,6 +478,7 @@ export default function Friends({ db, online, selected, select }: Props) {
         >
           <DialogContent
             className="friend-dialog"
+            aria-describedby={kind === "leave" || kind === "username" ? "friend-disclosure" : undefined}
             showClose={!busy}
             initialFocus={() => document.querySelector<HTMLElement>(".friend-dialog input, .friend-cancel")}
           >
@@ -463,11 +489,13 @@ export default function Friends({ db, online, selected, select }: Props) {
                     " @" +
                     dialog.peer.name +
                     "?"
-                  : kind === "request"
-                    ? "Add friend"
-                    : username
-                      ? "Edit username"
-                      : "Set username"}
+                  : kind === "leave"
+                    ? `Remove username @${username}?`
+                    : kind === "request"
+                      ? "Add friend"
+                      : username
+                        ? "Edit username"
+                        : "Set username"}
               </DialogTitle>
             </DialogHeader>
             <form
@@ -498,10 +526,38 @@ export default function Friends({ db, online, selected, select }: Props) {
                 </label>
               )}
               {kind === "username" && (
-                <p>
-                  We reserve old usernames for you. Changing yours cancels pending requests. Existing friends
-                  stay connected and see your new name.
-                </p>
+                <div id="friend-disclosure" className="stack tight">
+                  <p>
+                    <strong>Accepted friends see your full history</strong>, including past meals, daily
+                    totals and today’s goal progress. Notes stay private.
+                  </p>
+                  <p>
+                    Until you remove your username, Friends keeps a redacted copy of your meals and goal in
+                    sync, even if you have no friends.
+                  </p>
+                  {username && (
+                    <p>
+                      Changing your username cancels pending requests. Friends stay connected and see your new
+                      name. We reserve old names for you.
+                    </p>
+                  )}
+                </div>
+              )}
+              {kind === "leave" && (
+                <div id="friend-disclosure" className="stack tight">
+                  <p>
+                    <strong>This ends all friendships and cancels all incoming and outgoing requests.</strong>{" "}
+                    You’ll lose access to each other’s history.
+                  </p>
+                  <p>
+                    We’ll delete your Friends copy of meals and goals and stop syncing. Your journal and goal
+                    stay unchanged.
+                  </p>
+                  <p>
+                    Your usernames stay reserved for you and blocks remain in place. If you rejoin, you’ll
+                    need new requests to reconnect.
+                  </p>
+                </div>
               )}
               {kind === "request" && (
                 <p>
@@ -520,8 +576,8 @@ export default function Friends({ db, online, selected, select }: Props) {
               )}
               {kind === "unblock" && (
                 <p>
-                  You can send each other new requests. Neither of you gets access until a new request is
-                  accepted.
+                  Once you both have usernames, you can send new requests. Neither of you gets access until a
+                  request is accepted.
                 </p>
               )}
               <DialogFooter>
@@ -534,7 +590,9 @@ export default function Friends({ db, online, selected, select }: Props) {
                   </Button>
                 ) : (
                   <ConfirmButton
-                    variant={kind === "remove" || kind === "block" ? "destructive" : "default"}
+                    variant={
+                      kind === "leave" || kind === "remove" || kind === "block" ? "destructive" : "default"
+                    }
                     disabled={busy}
                     onClick={() => void apply(dialog)}
                   >

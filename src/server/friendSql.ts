@@ -5,15 +5,18 @@ export const friendSql = {
     mode: "read",
     sql: [
       `SELECT (SELECT name FROM api.friend_names WHERE member=auth.subject() AND zone IS NOT NULL) AS username,
+        (SELECT version FROM api.friend_members WHERE member=auth.subject()) AS membership,
         coalesce(jsonb_agg(peer ORDER BY name) FILTER (WHERE state='pending' AND NOT sent),'[]') AS incoming,
         coalesce(jsonb_agg(peer ORDER BY name) FILTER (WHERE state='pending' AND sent),'[]') AS outgoing,
         coalesce(jsonb_agg(peer ORDER BY name) FILTER (WHERE state='friends'),'[]') AS friends,
         coalesce(jsonb_agg(peer ORDER BY name) FILTER (WHERE state='blocked' AND sent),'[]') AS blocks
       FROM (
-        SELECT p.state,p.sender=auth.subject() AS sent,n.name,jsonb_build_object('id',p.id,'name',n.name) AS peer
-        FROM api.friend_pairs p JOIN api.friend_names n
+        SELECT p.state,p.sender=auth.subject() AS sent,coalesce(n.name,p.blocked_name) AS name,
+          jsonb_build_object('id',p.id,'name',coalesce(n.name,p.blocked_name)) AS peer
+        FROM api.friend_pairs p LEFT JOIN api.friend_names n
           ON n.member=CASE WHEN p.sender=auth.subject() THEN p.recipient ELSE p.sender END
-        WHERE n.zone IS NOT NULL AND api.friend_allowed(p.sender,p.recipient,$1::jsonb)
+          AND n.zone IS NOT NULL
+        WHERE api.friend_allowed(p.sender,p.recipient,$1::jsonb)
       ) visible`,
     ],
   },
@@ -33,6 +36,8 @@ export const friendSql = {
           WHEN 'unblock' THEN state='blocked' AND sender=auth.subject()
           WHEN 'block' THEN state IN ('pending','friends')
           ELSE false END`,
+      `DELETE FROM api.friend_members WHERE member=auth.subject() AND version=$1
+        AND api.friend_allowed(member,member,$2::jsonb) AND $3::text='leave'`,
     ],
   },
   history: {

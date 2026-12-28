@@ -10,13 +10,16 @@ export const friendName = z
 const id = z.uuid();
 const peer = z.strictObject({ id, name: handle });
 const peers = z.array(peer).max(100);
-const list = z.strictObject({
-  username: handle.nullable(),
-  incoming: peers,
-  outgoing: peers,
-  friends: peers,
-  blocks: peers,
-});
+const list = z
+  .strictObject({
+    username: handle.nullable(),
+    membership: id.nullable(),
+    incoming: peers,
+    outgoing: peers,
+    friends: peers,
+    blocks: peers,
+  })
+  .refine((data) => !!data.username === !!data.membership);
 const date = z.iso.date();
 const energy = z.number().nonnegative();
 const day = z.strictObject({ date, kcal: energy.nullable(), count: z.int().nonnegative() });
@@ -52,6 +55,7 @@ const ok = z.strictObject({ ok: z.literal(true) });
 export const friends = {
   friends_list: { input: z.strictObject({}), output: list },
   friend_username: { input: write.extend({ name: friendName, previous: handle.nullable() }), output: ok },
+  friend_leave: { input: write.extend({ membership: id }), output: ok },
   friend_request: { input: write.extend({ name: friendName, from: handle }), output: ok },
   friend_accept: { input: target, output: ok },
   friend_decline: { input: target, output: ok },

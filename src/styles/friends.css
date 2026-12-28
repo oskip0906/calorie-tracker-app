@@ -52,6 +52,9 @@
     padding-inline: 8px;
     gap: 8px;
   }
+  & .friend-leave {
+    color: var(--destructive-text);
+  }
   & summary {
     cursor: pointer;
     padding-block: 12px;
