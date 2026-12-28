@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/teddyui/button";
 import { DatePicker } from "@/components/teddyui/date-picker";
 import { Icon } from "@/components/teddyui/icon";
@@ -61,15 +61,20 @@ function Stats({ report }: { report: FriendHistory }) {
   );
 }
 
-type Props = { db: Client; peer: Friend; onPeerChange: (reason: "renamed" | "unavailable") => void };
+type Props = { db: Client; peer: Friend; onRename: (name: string) => void; onUnavailable: () => void };
 
-export default function History({ db, peer, onPeerChange }: Props) {
+export default function History({ db, peer, onRename, onUnavailable }: Props) {
   const [ending, setEnding] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [report, setReport] = useState<FriendHistory>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const focusTarget = useRef<string | null>(null);
+  // A new label for this relationship must not restart the read or its expiry timer.
+  const unavailable = useEffectEvent(onUnavailable);
+  const checkName = useEffectEvent((name: string) => {
+    if (name !== peer.name) onRename(name);
+  });
   useLayoutEffect(() => {
     if (!report || !focusTarget.current) return;
     document.getElementById(focusTarget.current)?.focus();
@@ -85,14 +90,14 @@ export default function History({ db, peer, onPeerChange }: Props) {
       const deadline = Math.min(Date.now() + 15000, db.expiresAt());
       const result = await db.rpc("friend_history", { id: peer.id, ending, page }, controller.signal);
       if (controller.signal.aborted || document.hidden || !navigator.onLine) return;
-      if (result.status === 404) return onPeerChange("unavailable");
+      if (result.status === 404) return unavailable();
       const ttl = deadline - Date.now();
       if (result.error || ttl <= 0) {
         setReport(undefined);
         setFailed(true);
         return;
       }
-      if (result.data.name !== peer.name) return onPeerChange("renamed");
+      checkName(result.data.name);
       clearTimeout(expiry);
       if (page > 0 && result.data.meals.length === 0) {
         setPage(0);
@@ -110,7 +115,7 @@ export default function History({ db, peer, onPeerChange }: Props) {
       clearTimeout(timer);
       clearTimeout(expiry);
     };
-  }, [db, peer.id, peer.name, ending, page, retry, onPeerChange]);
+  }, [db, peer.id, ending, page, retry]);
   function goToPage(next: number) {
     focusTarget.current = "friend-meals";
     setPage(next);

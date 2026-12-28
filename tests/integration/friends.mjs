@@ -417,3 +417,86 @@ export async function checkFriendDialogs(origin, viewer, other, capture) {
     for (const close of cleanup) await close();
   }
 }
+
+// Alice and Bob are connected. Alice has two pages of meals in the preceding week.
+// Let the real revalidation timer observe remote changes without a viewer click.
+export async function checkFriendRename(origin, viewer, owner, capture) {
+  assert.equal(new URL(origin).hostname, "127.0.0.1");
+  const [{ id }] = (await viewer("friends_list")).friends;
+  const cleanup = [];
+  const button = (label) =>
+    `[...document.querySelectorAll('.friend-detail button')].find(b => b.textContent.trim() === '${label}')`;
+  try {
+    const pages = await Promise.all(
+      [390, 1280].map(async (width) => {
+        const { send, run, until, size, key } = await chrome({ after: (fn) => cleanup.push(fn) });
+        for (const pair of viewer.headers.Cookie.split("; ")) {
+          const [name, value] = pair.split("=");
+          await send("Network.setCookie", { url: origin, name, value, httpOnly: true });
+        }
+        await size(width, 800);
+        await send("Page.navigate", { url: origin + "/#friends" });
+        await until("document.querySelector('button.friend-row')");
+        await run("document.querySelector('button.friend-row').click()");
+        await until("document.querySelector('#previous-week')");
+        await run("document.querySelector('#previous-week').click()");
+        await until(button("Next meals"));
+        await run(button("Next meals") + ".click()");
+        await until("document.querySelector('.friend-meals')?.innerText.includes('Page 2')");
+        const action = width === 390 ? "Unfriend" : "Block";
+        await run(button(width === 390 ? "Previous meals" : "Unfriend") + ".focus()");
+        await run("window.originalFocus = document.activeElement; scrollTo(0, 120)");
+        const position = await run("scrollY");
+        assert.ok(position > 0);
+        const week = await run("document.querySelector('caption').innerText");
+        return { width, send, run, until, key, position, week, action };
+      }),
+    );
+    const check = async (state, condition) =>
+      Promise.all(
+        pages.map(async (page) => {
+          const start = Date.now();
+          while (!(await page.run(condition))) {
+            assert.ok(Date.now() - start < 16000, state + " at " + page.width);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          await capture(state + "-" + page.width, (await page.send("Page.captureScreenshot")).data);
+        }),
+      );
+    for (const [previous, name] of [
+      ["alice", "alicia"],
+      ["alicia", "ally"],
+    ]) {
+      await owner("friend_username", { operation_id: crypto.randomUUID(), previous, name });
+      await check(name, `document.querySelector('.friend-detail h2')?.innerText === '@${name}'`);
+      for (const { run, until, key, position, week, action } of pages) {
+        assert.equal(await run("document.querySelector('caption')?.innerText"), week);
+        assert.match(await run("document.querySelector('.friend-meals').innerText"), /Page 2/);
+        assert.doesNotMatch(await run("document.body.innerText"), /no longer available/);
+        assert.ok(
+          await run("document.querySelector('.friend-detail h2').closest('[aria-live=polite]') !== null"),
+        );
+        if (name === "alicia") {
+          assert.ok(await run("document.activeElement === window.originalFocus"));
+          assert.equal(await run("scrollY"), position);
+          await run(button(action) + ".focus()");
+          await key("Enter", 13);
+          await until("document.querySelector('.friend-dialog')?.innerText.includes('@alicia')");
+        } else {
+          await until(
+            "!document.querySelector('.friend-dialog') && document.activeElement === " + button(action),
+          );
+          assert.match(await run("document.body.innerText"), new RegExp(action + " canceled"));
+        }
+      }
+    }
+    await owner("friend_remove", { operation_id: crypto.randomUUID(), id });
+    await check(
+      "revoked",
+      `!document.querySelector('.friend-meals, .shared-week') &&
+      document.body.innerText.includes('This history is no longer available.')`,
+    );
+  } finally {
+    for (const close of cleanup) await close();
+  }
+}

@@ -42,6 +42,7 @@ function Consent() {
 export default function Friends({ db, online, selected, select }: Props) {
   const [data, setData] = useState<FriendList>();
   const [dialog, setDialog] = useState<Action>();
+  const [dismissed, setDismissed] = useState<"remove" | "block">();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -77,6 +78,7 @@ export default function Friends({ db, online, selected, select }: Props) {
     setMessage("");
   }, []);
   const refresh = useCallback(async () => {
+    setDismissed(undefined);
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
@@ -92,14 +94,33 @@ export default function Friends({ db, online, selected, select }: Props) {
     }
     setData(result.data);
   }, [db]);
-  const onPeerChange = useCallback(
-    (reason: "renamed" | "unavailable") => {
-      setDialog(undefined);
-      setMessage(reason === "unavailable" ? "This history is no longer available." : "");
-      void refresh();
-    },
-    [refresh],
-  );
+  function onUnavailable() {
+    setDialog(undefined);
+    setMessage("This history is no longer available.");
+    void refresh();
+  }
+  function onRename(name: string) {
+    setData(
+      (current) =>
+        current && {
+          ...current,
+          friends: current.friends.map((f) => (f.id === selected ? { ...f, name } : f)),
+        },
+    );
+    setDismissed(dialog?.kind === "remove" || dialog?.kind === "block" ? dialog.kind : undefined);
+    setDialog(undefined);
+  }
+  function confirmFriend(kind: "remove" | "block", peer: Friend) {
+    setDismissed(undefined);
+    setDialog({ kind, peer });
+  }
+  useLayoutEffect(() => {
+    if (!dismissed) return;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById("friend-" + dismissed)?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [dismissed]);
   useLayoutEffect(() => {
     function hide() {
       clear();
@@ -136,6 +157,7 @@ export default function Friends({ db, online, selected, select }: Props) {
     };
   }, [clear, refresh, online]);
   useLayoutEffect(() => {
+    setDismissed(undefined);
     cancel();
   }, [selected]);
   useEffect(() => {
@@ -291,13 +313,19 @@ export default function Friends({ db, online, selected, select }: Props) {
               {peer && (
                 <div className="row">
                   <Button
+                    id="friend-remove"
                     variant="outline"
                     disabled={busy}
-                    onClick={() => setDialog({ kind: "remove", peer })}
+                    onClick={() => confirmFriend("remove", peer)}
                   >
                     Unfriend
                   </Button>
-                  <Button variant="ghost" disabled={busy} onClick={() => setDialog({ kind: "block", peer })}>
+                  <Button
+                    id="friend-block"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => confirmFriend("block", peer)}
+                  >
                     Block
                   </Button>
                 </div>
@@ -305,11 +333,23 @@ export default function Friends({ db, online, selected, select }: Props) {
             </div>
             {peer ? (
               <>
-                <div>
+                <div aria-live="polite" aria-atomic="true">
                   <Heading size={3}>@{peer.name}</Heading>
-                  <p className="page-sub">Read-only · Dates follow your friend’s time zone</p>
+                  <p className="page-sub">
+                    {dismissed
+                      ? `Username changed. ${labels[dismissed]} canceled.`
+                      : "Read-only · Dates follow your friend’s time zone"}
+                  </p>
                 </div>
-                {enabled && !busy && <History db={db} peer={peer} onPeerChange={onPeerChange} />}
+                {enabled && !busy && (
+                  <History
+                    key={peer.id}
+                    db={db}
+                    peer={peer}
+                    onRename={onRename}
+                    onUnavailable={onUnavailable}
+                  />
+                )}
               </>
             ) : (
               !message && <p>This friendship is no longer available.</p>
