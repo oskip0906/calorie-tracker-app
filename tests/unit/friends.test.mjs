@@ -1,16 +1,32 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { friendName, friends } from "../../dist/shared/friends.js";
+import { friendName, friends, progress } from "../../dist/shared/friends.js";
 import { agent, browser, gatewayBrowser } from "../../dist/shared/operations.js";
 import { friendAccess } from "../../dist/server/friendAccess.js";
 import { createFriends } from "../../dist/server/friends.js";
 
 const id = randomUUID();
-const mutation = { id, version: randomUUID(), operation_id: randomUUID() };
-const week = Array.from({ length: 7 }, (_, i) => ({ date: "2026-03-0" + (i + 1), kcal: i ? 0 : null }));
+const mutation = { id, operation_id: randomUUID() };
+const week = Array.from({ length: 7 }, (_, i) => ({
+  date: "2026-03-0" + (i + 1),
+  kcal: i ? 0 : null,
+  count: i ? 1 : 0,
+}));
+const report = {
+  name: "alice",
+  today: "2026-03-07",
+  goal: 2000,
+  logged: 0,
+  days: week,
+  meals: [{ date: "2026-03-07", kcal: 0, items: [{ food: "Tea", portion: "1 cup", kcal: 0 }] }],
+};
+const history = { id, ending: null, page: 0 };
+const request = { operation_id: randomUUID(), from: "bob", name: "Alice" };
+const write = { command: "INSERT", rowCount: 1, fields: ["applied"], rows: [{ applied: true }] };
+const removed = { command: "DELETE", rowCount: 1, fields: [], rows: [] };
 const config = { SESSION_KEY: "fixture", GATEWAY_ORIGIN: "https://gateway.invalid", FRIENDS_MODE: "on" };
-const call = (api, name, input) => api(name, input, "fixture", "session", "a");
+const call = (api, name, input) => api(name, input, "fixture", "a");
 const rows = (data) => ({
   command: "SELECT",
   rowCount: data.length,
@@ -42,18 +58,28 @@ test("Friends is browser-only and rejects extra selectors, links and ambiguous n
     assert.ok(Object.hasOwn(browser, name));
     assert.ok(!Object.hasOwn(agent, name) && !Object.hasOwn(gatewayBrowser, name));
   }
-  for (const name of ["", "  ", "x".repeat(33), "\u202eJoe", "Bob\n", "a.example", "data:text", "\u0301"]) {
+  for (const name of [
+    "",
+    "  ",
+    "ab",
+    "x".repeat(25),
+    "0bob",
+    "@joe",
+    "joe smith",
+    "\u202eJoe",
+    "a.example",
+    "data:text",
+    "аlice",
+  ]) {
     assert.equal(friendName.safeParse(name).success, false);
   }
-  assert.equal(friendName.parse("  Maya  "), "Maya");
-  for (const extra of [{ owner: "alice" }, { ending: "2026-03-01" }, { sql: "SELECT 1" }]) {
-    assert.equal(friends.friend_history.input.safeParse({ id, ...extra }).success, false);
+  assert.equal(friendName.parse("  Maya_123  "), "maya_123");
+  for (const extra of [{ owner: "alice" }, { ending: "0001-01-06" }, { page: -1 }, { sql: "SELECT 1" }]) {
+    assert.equal(friends.friend_history.input.safeParse({ ...history, ...extra }).success, false);
   }
-  assert.equal(friends.friend_share.input.safeParse({ ...mutation, on: true }).success, false);
-  assert.equal(
-    friends.friend_share.input.safeParse({ ...mutation, on: false, proof: "0".repeat(64) }).success,
-    false,
-  );
+  assert.equal(friends.friend_request.input.safeParse({ ...request, audience: "all" }).success, false);
+  assert.equal(friends.friend_request.input.safeParse({ ...request, name: "al*" }).success, false);
+  assert.equal(friends.friend_accept.input.safeParse({ ...mutation, sender: "jo" }).success, false);
 });
 
 test("off and missing profiles never spend a SQL account slot", async (t) => {
@@ -70,95 +96,6 @@ test("off and missing profiles never spend a SQL account slot", async (t) => {
   assert.equal(checked, 0);
   assert.equal((await call(createFriends(config, profile), "friends_list", {})).status, 409);
   assert.equal(checked, 1);
-});
-
-test("history requires both locks and exactly seven consecutive strict rows", async (t) => {
-  let result = [locked, locked, rows(week)];
-  const { api, calls } = adapter(t, () => result);
-  const read = () => call(api, "friend_history", { id });
-  assert.deepEqual(await read(), { status: 200, body: { days: week } });
-  assert.equal(calls[0].mode, "default");
-  for (const statement of calls[0].statements.slice(0, 2)) {
-    assert.match(statement.sql, /FOR SHARE/);
-    assert.deepEqual(statement.params, [id, '"all"']);
-    assert.ok(!statement.sql.includes(id));
-  }
-  for (const data of [
-    week.slice(1),
-    [...week].reverse(),
-    [...week.slice(1), week[6]],
-    [{ ...week[0], notes: "private" }, ...week.slice(1)],
-    [{ ...week[0], kcal: 1.5 }, ...week.slice(1)],
-  ]) {
-    result = [locked, locked, rows(data)];
-    assert.deepEqual(await read(), { status: 502, body: { error: "unavailable" } });
-  }
-  for (const missing of [0, 1, 2]) {
-    result = [locked, locked, rows(week)];
-    result[missing] = rows([]);
-    assert.equal((await read()).status, 404);
-  }
-});
-
-test("claim uses a digest, never puts the secret or a name into SQL, and emits an opaque receipt", async (t) => {
-  const { api, calls } = adapter(t, () => [{ command: "INSERT", rowCount: 1, rows: [], fields: [] }]);
-  const code = "X".repeat(32);
-  const result = await call(api, "friend_request", { name: "Maya", code, operation_id: randomUUID() });
-  assert.equal(result.status, 200);
-  assert.deepEqual(Object.keys(result.body).sort(), ["id", "phrase"]);
-  assert.ok(!JSON.stringify(calls).includes(code));
-  const { sql, params } = calls[0].statements[0];
-  assert.ok(!sql.includes("Maya"));
-  assert.match(JSON.parse(params[2]).digest, /^[a-f0-9]{64}$/);
-});
-
-test("revoke mode denies new shares and history while retaining delete-only operations", async (t) => {
-  const { api, calls } = adapter(
-    t,
-    () => [
-      rows([{}]),
-      rows([{ version: mutation.version }]),
-      rows([{}]),
-      { command: "DELETE", rowCount: 1, rows: [], fields: [] },
-    ],
-    "revoke",
-  );
-  for (const method of ["friend_history", "friend_preview"])
-    assert.equal((await call(api, method, { id })).status, 404);
-  assert.equal(
-    (await call(api, "friend_share", { ...mutation, on: true, proof: "1".repeat(64) })).status,
-    404,
-  );
-  assert.equal(calls.length, 0);
-  assert.equal((await call(api, "friend_share", { ...mutation, on: false })).status, 200);
-  assert.equal((await call(api, "friend_remove", mutation)).status, 200);
-  for (const tx of calls) {
-    assert.equal(tx.mode, "delete");
-    for (const { sql } of tx.statements) assert.match(sql, /^(DELETE|SELECT) /);
-    assert.deepEqual(tx.statements.at(-1).params, [id, mutation.version, '"all"']);
-  }
-});
-
-test("a capped block reports partial removal explicitly and keeps the delete bound to the version", async (t) => {
-  const api = createFriends(config, async () => ({ status: 200, body: { timezone: "UTC" } }));
-  let count = 0;
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    const tx = JSON.parse(init.body);
-    if (++count === 1) return Response.json({ error: "rate_limited" }, { status: 429 });
-    assert.equal(tx.mode, "delete");
-    assert.match(tx.statements.at(-1).sql, /DELETE FROM api.friend_links/);
-    assert.deepEqual(tx.statements.at(-1).params, [id, mutation.version, '"all"']);
-    return Response.json({
-      results: [
-        rows([{}]),
-        rows([{ version: mutation.version }]),
-        rows([{}]),
-        { command: "DELETE", rowCount: 1, rows: [], fields: [] },
-      ],
-    });
-  });
-  assert.deepEqual(await call(api, "friend_block", mutation), { status: 409, body: { error: "removed" } });
-  assert.equal(count, 2);
 });
 
 test("pilot requires the exact verified issuer and subject and a valid server roster", async () => {
@@ -180,7 +117,7 @@ test("pilot requires the exact verified issuer and subject and a valid server ro
     Array(101).fill(a).concat(b).join(","),
   ]) {
     const api = createFriends({ ...pilot, FRIENDS_PILOT_HASHES: roster }, never);
-    assert.equal((await api("friends_list", {}, "fixture", "session", "a")).status, 404);
+    assert.equal((await api("friends_list", {}, "fixture", "a")).status, 404);
   }
   assert.equal(friendAccess({ ...pilot, OIDC_ISSUER: issuer + "/other" }, "a"), undefined);
   assert.equal(friendAccess(pilot, "c"), undefined);
@@ -188,27 +125,90 @@ test("pilot requires the exact verified issuer and subject and a valid server ro
   assert.deepEqual(friendAccess(pilot, "b").audience, [a, b].sort());
 });
 
-test("invitation bursts are isolated by account across sessions and never limit removal", async (t) => {
-  const { api } = adapter(t, ({ mode }) =>
-    mode === "delete"
-      ? [
-          rows([{}]),
-          rows([{ version: mutation.version }]),
-          rows([{}]),
-          { command: "DELETE", rowCount: 1, rows: [], fields: [] },
-        ]
-      : [{ command: "INSERT", rowCount: 1, rows: [], fields: [] }],
+test("daily status distinguishes zero, missing data and exact fractional boundaries", () => {
+  for (const [logged, goal, status] of [
+    [null, null, "No logs today"],
+    [null, 10, "No logs today"],
+    [0, null, "No goal"],
+    [0, 10, "On track"],
+    [9.999, 10, "On track"],
+    [10, 10, "Goal reached"],
+    [10.001, 10, "Over goal"],
+  ])
+    assert.equal(progress({ logged, goal }), status);
+});
+
+test("history requires a locked pair and a strict, consecutive redacted week", async (t) => {
+  let result = [locked, rows([report])];
+  const { api, calls } = adapter(t, () => result);
+  const read = () => call(api, "friend_history", history);
+  assert.deepEqual(await read(), { status: 200, body: report });
+  const [lock, query] = calls[0].statements;
+  assert.match(lock.sql, /FOR SHARE/);
+  assert.deepEqual(lock.params, [id, '"all"']);
+  assert.deepEqual(query.params, [id, '"all"', null, 10, 0]);
+  for (const bad of [
+    { days: week.slice(1) },
+    { days: [...week].reverse() },
+    { days: [{ ...week[0], notes: "secret" }, ...week.slice(1)] },
+    { today: "2026-03-08" },
+    { meals: [{ ...report.meals[0], id }] },
+    { meals: [{ ...report.meals[0], notes: "private" }] },
+    { meals: [{ ...report.meals[0], items: [{ ...report.meals[0].items[0], owner: id }] }] },
+    { zone: "UTC" },
+  ]) {
+    result = [locked, rows([{ ...report, ...bad }])];
+    assert.deepEqual(await read(), { status: 502, body: { error: "unavailable" } });
+  }
+  result = [rows([]), rows([report])];
+  assert.equal((await read()).status, 404);
+});
+
+test("revoke mode allows closing access only, including delete-only operations at capacity", async (t) => {
+  const { api, calls } = adapter(
+    t,
+    ({ mode }) => (mode === "delete" ? [rows([{}]), removed] : [write]),
+    "revoke",
   );
-  const request = (user, session) =>
-    api(
-      "friend_request",
-      { code: "X".repeat(32), name: "Maya", operation_id: randomUUID() },
-      "fixture",
-      session,
-      user,
-    );
-  for (let i = 0; i < 30; i++) assert.equal((await request("a", String(i))).status, 200);
-  assert.equal((await request("a", "another-session")).status, 429);
-  assert.equal((await request("b", "other-user")).status, 200);
+  for (const [name, input] of [
+    ["history", history],
+    ["request", request],
+    ["accept", mutation],
+    ["unblock", mutation],
+    ["username", { operation_id: id, name: "maya", previous: null }],
+  ])
+    assert.equal((await call(api, "friend_" + name, input)).status, 404);
+  assert.equal(calls.length, 0);
+  for (const kind of ["remove", "decline", "withdraw"]) {
+    assert.equal((await call(api, "friend_" + kind, mutation)).status, 200);
+    const tx = calls.at(-1);
+    assert.equal(tx.mode, "delete");
+    assert.deepEqual(tx.statements[1].params, [id, '"all"', kind]);
+  }
+  assert.equal((await call(api, "friend_block", mutation)).status, 200);
+});
+
+test("storage-limited block confirms disconnection separately", async (t) => {
+  const api = createFriends(config, async () => ({ status: 200, body: { timezone: "UTC" } }));
+  let count = 0;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    if (++count === 1) return Response.json({}, { status: 429 });
+    const tx = JSON.parse(init.body);
+    assert.equal(tx.mode, "delete");
+    assert.deepEqual(tx.statements[1].params, [id, '"all"', "block"]);
+    return Response.json({ results: [rows([{}]), removed] });
+  });
+  assert.deepEqual(await call(api, "friend_block", mutation), { status: 409, body: { error: "removed" } });
+  assert.equal(count, 2);
+});
+
+test("attempts use normalized parameters and per-account limits independent of removal", async (t) => {
+  const { api, calls } = adapter(t, ({ mode }) => (mode === "delete" ? [rows([{}]), removed] : [write]));
+  for (let i = 0; i < 30; i++) assert.equal((await call(api, "friend_request", request)).status, 200);
+  const { sql, params } = calls[0].statements[0];
+  assert.ok(!sql.includes("alice"));
+  assert.deepEqual(JSON.parse(params[2]), { name: "alice", from: "bob", audience: "all" });
+  assert.equal((await call(api, "friend_request", request)).status, 429);
+  assert.equal((await api("friend_request", request, "fixture", "b")).status, 200);
   assert.equal((await call(api, "friend_remove", mutation)).status, 200);
 });

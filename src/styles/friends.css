@@ -22,13 +22,11 @@
 }
 .friends-grid {
   display: grid;
-  grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
+  grid-template-columns: minmax(320px, 4fr) minmax(0, 5fr);
   gap: 24px;
   align-items: start;
 }
 .friend-detail {
-  border-left: 1px solid var(--border);
-  padding-left: 24px;
   outline: 0;
 }
 .friends {
@@ -48,14 +46,11 @@
   }
   & button.friend-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     text-align: left;
     justify-content: stretch;
     padding-inline: 8px;
     gap: 8px;
-    &[aria-current] {
-      background: var(--muted);
-    }
   }
   & summary {
     cursor: pointer;
@@ -69,6 +64,8 @@
   color: var(--muted-foreground);
 }
 .shared-week {
+  width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
@@ -85,7 +82,7 @@
       text-align: right;
     }
     &:nth-child(2) {
-      width: 40%;
+      width: 33%;
       padding-inline: 12px;
     }
   }
@@ -110,14 +107,6 @@
 @media (max-width: 759px) {
   .friends-grid {
     grid-template-columns: minmax(0, 1fr);
-    &.chosen > aside,
-    &:not(.chosen) > .friend-detail {
-      display: none;
-    }
-  }
-  .friend-detail {
-    border: 0;
-    padding: 0;
   }
 }
 @media (max-width: 420px) {
@@ -129,4 +118,31 @@
     width: 24%;
     padding-inline: 6px;
   }
+}
+
+.friend-progress {
+  padding: 16px;
+  border-radius: var(--radius);
+  background: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.friend-meals {
+  font-variant-numeric: tabular-nums;
+}
+.friend-meals .between > span:first-child {
+  flex: 1 1 50%;
+}
+.friend-row strong {
+  min-width: 0;
+}
+.friend-dialog {
+  max-height: 90dvh;
+  overflow: auto;
+}
+
+.shared-week :is(td, th):last-child {
+  width: 38%;
+}
+.shared-week th small {
+  font-weight: 400;
 }
