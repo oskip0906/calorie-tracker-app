@@ -1,6 +1,6 @@
 # Calorie Tracker
 
-Log meals, set a daily calorie goal and review seven days of history. The journal totals the calorie estimates you or your chat agent provide. Meal photos stay with the chat provider.
+Log meals, set a daily calorie goal and browse your history a week at a time. The journal totals the calorie estimates you or your chat agent provide. Meal photos stay with the chat provider.
 
 ## Try the local demo
 
@@ -41,16 +41,21 @@ On a fresh tracker database, apply the SQL files in [migrations](migrations/) on
 
 Friends is off by default. The browser tab and API require a signed-in session, a completed tracker profile and an explicit server setting. The in-memory demo leaves it off.
 
-- Apply migrations in order on a disposable tracker database first. Verify forced row security and no initial shares. The gateway must permit parameterized database queries for this app. Its tracker default rejects them. Review that permission separately because the login also has journal privileges. Keep the app key on the server and never proxy caller-provided SQL.
-- For a controlled synthetic test, `FRIENDS_MODE=pilot` requires a server-only `FRIENDS_PILOT_HASHES` list. Use comma-separated lowercase SHA-256 hex digests of UTF-8 `JSON.stringify([OIDC_ISSUER, sub])` for the designated synthetic identities. Missing or malformed lists, fewer than two distinct identities or more than 100 entries disable access. Both participants must be listed. Changing membership invalidates outstanding codes and previews. It hides ineligible links without deleting existing permissions. Use `FRIENDS_MODE=pilot-revoke` with the same roster for a restricted rollback. Revoke before retiring a cohort if those permissions must end permanently.
-- Set `FRIENDS_MODE=on` only for an approved rollout. Both people must have access. The server uses the existing browser ID token and app credentials. No server key or extra Google permissions are needed.
-- Invitation bursts are limited per verified account across sessions on each server instance. The database enforces five codes and ten attempts per account per day across instances. Proxy addresses and forwarded headers do not identify users. These limits never apply to stopping, removing or blocking.
-- With 100 accounts, a person can block at most 99 distinct peers. The list returns up to 100 recent blocks separately from active friends. Add pagination before raising the account cap. Blocking and revocation do not depend on space in the list.
-- For rollback, set `FRIENDS_MODE=revoke` to deny shared reads and new permissions while leaving the list, stop, remove, block, cancel and withdraw available. If storage prevents a block, the app attempts removal and reports the missing block separately. If revocation cannot be confirmed, keep reads disabled. Set `FRIENDS_MODE=off` to hide the tab and close the entire API.
+Choose a unique username and send a request using the other person’s exact username. Names are case-insensitive, start with a letter and contain 3–24 ASCII letters, numbers or underscores. Renaming cancels pending requests in both directions. Old names stay reserved to the original account. Existing friendships follow the account.
 
-### Pausing and resuming daily totals
+Acceptance immediately gives both people read-only access to all weeks through today, including meals logged before they met. Each week uses the owner’s current time zone and shows counts, calories and ten meals per page with foods, amounts and kcal. Today’s total and current goal are independent of the selected week. Unfriend or block ends both directions. Unblocking never restores a connection. Notes, meal labels, timestamps, account identifiers and sign-in details stay out of responses. Agents have no Friends operations.
 
-1. Switch to the appropriate revoke mode first. Confirm that history and new shares are denied and that stopping still works.
-2. If journal saves are affected, use a reviewed additive migration to replace `api.friend_maintenance()` with a constant false. During the pause a meal or time zone change clears that owner’s calendar and derived days. A missing calendar keeps the week unavailable even after maintenance resumes.
-3. Keep revoke mode active while restoring the function to true. Verify every retained grant and compare all seven dates with the owner’s journal. Rebuild missing or uncertain totals under the owner’s profile lock or revoke the affected grants and require fresh sharing. A new share rebuilds the owner’s whole week for every remaining recipient. After an access incident revoke all uncertain grants before accepting new shares.
-4. Verify revoked reads still fail and new saves update totals before reopening sharing. If verification fails, keep reads disabled. Preserve blocks and closed connections. Never restore an older journal to undo a sharing change.
+### Checking a disposable database
+
+1. Apply migrations in order to a fresh tracker database. Migration 003 replaces an unreleased schema. Do not apply it on top of another 003. Verify forced row security and no initial relationships. Keep the Hub’s owner-only policies on meals and profiles intact.
+2. Run `npm run build` and `node scripts/friends-sql.mjs`. Review the four fixed calls and their hashes. The Hub must enforce the exact `sql_allowlist` for the app before enabling `allow_db_sql`. Recheck the list after any SQL or mode change. Keep credentials server-side. No server key or extra sign-in scopes are needed.
+3. For `FRIENDS_MODE=pilot`, set the server-only `FRIENDS_PILOT_HASHES` to comma-separated lowercase SHA-256 hex digests of UTF-8 `JSON.stringify([OIDC_ISSUER, sub])` for synthetic accounts. Missing or malformed lists, fewer than two distinct identities or over 100 entries disable access. Both participants must be listed. Roster changes hide ineligible relationships without deleting them. Close them first for permanent revocation. `FRIENDS_MODE=on` admits all eligible users.
+4. Verify withdrawal, recipient-only acceptance, old weeks, updates, blocking and removal using separate signed-in accounts. Check both directions and a third account. Confirm agent denial and that old IDs fail after reconnecting. The 100-account limit bounds each list. Add pagination before increasing it. Per-account limits allow ten username attempts and ten request attempts per rolling day, including misses. No directory or separate lookup is available.
+
+The first username registration locks the owner’s profile and copies redacted entries. Later journal changes maintain one such row per meal or goal in the same transaction. Deletions cascade. No per-friend copies or stored daily sums are needed. History locks the friendship for the read and computes the week from one snapshot. The lower date bound is in [friendSql.ts](src/server/friendSql.ts). History never enters the journal cache. An open view revalidates within 15 seconds and clears on loss of access, hiding the page or going offline.
+
+### Rollback
+
+Use `FRIENDS_MODE=pilot-revoke` with the same roster or `FRIENDS_MODE=revoke` for all users. These modes deny history and new permissions while allowing lists, withdrawal, decline, removal and blocking. At the storage cap the server attempts disconnection if a block cannot be saved and reports the partial result. Keep reads disabled if revocation is uncertain.
+
+Set `FRIENDS_MODE=off` to hide Friends and close the browser API. Disable Hub SQL for the app after revocations. This leaves the journal usable and keeps redacted rows synchronized. If synchronization itself needs repair, keep Friends off, use an additive migration, and verify consistency and revocations before restoring reads. Never roll back the journal to restore Friends.

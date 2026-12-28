@@ -310,7 +310,6 @@ export function createAuth(settings: Settings) {
     }
     return {
       idToken: current.token,
-      sessionId: current.sid,
       subject: current.subject,
       // The gateway may observe expiry first. Never exchange twice in one request.
       async onRejection() {

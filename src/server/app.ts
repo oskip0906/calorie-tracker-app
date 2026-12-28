@@ -73,7 +73,7 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
     const name = req.params.name;
     const call = (token: string) =>
       Object.hasOwn(friends, name)
-        ? social(name, req.body, token, identity.sessionId, identity.subject)
+        ? social(name, req.body, token, identity.subject)
         : oauth.browserCall(name, req.body, token);
     let result = await call(identity.idToken);
     if (result.status === 401) {
@@ -89,7 +89,6 @@ export function installRoutes(app: Express, loadSettings: () => Settings, static
             "history",
             "grants_list",
             "friends_list",
-            "friend_preview",
             "friend_history",
           ].includes(name)
         ) {
