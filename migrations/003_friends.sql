@@ -182,6 +182,11 @@ BEGIN
     NEW.applied := false;
     NEW.made := clock_timestamp();
     DELETE FROM api.friend_actions WHERE actor = me AND made <= NEW.made - interval '24 hours';
+    -- The primary key is checked only after this trigger, so refuse a used ID before the copy.
+    IF NEW.kind IN ('username','request') THEN
+        IF NEW.op IS NULL THEN RAISE not_null_violation; END IF;
+        IF EXISTS (SELECT FROM api.friend_actions WHERE actor = me AND op = NEW.op) THEN RAISE unique_violation; END IF;
+    END IF;
     IF NEW.kind IN ('username','request') AND
         (SELECT count(*) FROM api.friend_actions WHERE actor = me AND kind = NEW.kind) >= 10 THEN
         RAISE EXCEPTION 'Limited' USING ERRCODE = '25006';
