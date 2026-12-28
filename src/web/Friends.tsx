@@ -92,11 +92,14 @@ export default function Friends({ db, online, selected, select }: Props) {
     }
     setData(result.data);
   }, [db]);
-  const lost = useCallback(() => {
-    setDialog(undefined);
-    setMessage("This history is no longer available.");
-    void refresh();
-  }, [refresh]);
+  const onPeerChange = useCallback(
+    (reason: "renamed" | "unavailable") => {
+      setDialog(undefined);
+      setMessage(reason === "unavailable" ? "This history is no longer available." : "");
+      void refresh();
+    },
+    [refresh],
+  );
   useLayoutEffect(() => {
     function hide() {
       clear();
@@ -306,7 +309,7 @@ export default function Friends({ db, online, selected, select }: Props) {
                   <Heading size={3}>@{peer.name}</Heading>
                   <p className="page-sub">Read-only · Dates follow your friend’s time zone</p>
                 </div>
-                {enabled && !busy && <History db={db} peer={peer} lost={lost} />}
+                {enabled && !busy && <History db={db} peer={peer} onPeerChange={onPeerChange} />}
               </>
             ) : (
               !message && <p>This friendship is no longer available.</p>

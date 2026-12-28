@@ -392,9 +392,17 @@ export async function checkFriendDialogs(origin, viewer, other, capture) {
     await status("No logs today");
     await status("No goal set");
     await screen("friend-empty");
+    await other("friend_username", { operation_id: crypto.randomUUID(), previous: "bob", name: "robert" });
+    // Request another week to exercise the same revalidation as the open-view timer.
+    await run(`document.querySelector('[aria-label="Previous week"]').click()`);
+    await status("@robert");
+    await until("document.querySelectorAll('.shared-week tbody tr').length === 7");
+    assert.doesNotMatch(await run("document.body.innerText"), /no longer available/);
+    await screen("friend-renamed");
     await click("Unfriend");
     await click("Unfriend", true);
     await status("Unfriended.");
+    await other("friend_username", { operation_id: crypto.randomUUID(), previous: "robert", name: "bob" });
     await invite();
     await click("Block");
     await click("Block", true);

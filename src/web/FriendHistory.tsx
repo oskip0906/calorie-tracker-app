@@ -61,7 +61,9 @@ function Stats({ report }: { report: FriendHistory }) {
   );
 }
 
-export default function History({ db, peer, lost }: { db: Client; peer: Friend; lost: () => void }) {
+type Props = { db: Client; peer: Friend; onPeerChange: (reason: "renamed" | "unavailable") => void };
+
+export default function History({ db, peer, onPeerChange }: Props) {
   const [ending, setEnding] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const [report, setReport] = useState<FriendHistory>();
@@ -83,13 +85,14 @@ export default function History({ db, peer, lost }: { db: Client; peer: Friend; 
       const deadline = Math.min(Date.now() + 15000, db.expiresAt());
       const result = await db.rpc("friend_history", { id: peer.id, ending, page }, controller.signal);
       if (controller.signal.aborted || document.hidden || !navigator.onLine) return;
-      if (result.status === 404 || (result.data && result.data.name !== peer.name)) return lost();
+      if (result.status === 404) return onPeerChange("unavailable");
       const ttl = deadline - Date.now();
       if (result.error || ttl <= 0) {
         setReport(undefined);
         setFailed(true);
         return;
       }
+      if (result.data.name !== peer.name) return onPeerChange("renamed");
       clearTimeout(expiry);
       if (page > 0 && result.data.meals.length === 0) {
         setPage(0);
@@ -107,7 +110,7 @@ export default function History({ db, peer, lost }: { db: Client; peer: Friend; 
       clearTimeout(timer);
       clearTimeout(expiry);
     };
-  }, [db, peer.id, peer.name, ending, page, retry, lost]);
+  }, [db, peer.id, peer.name, ending, page, retry, onPeerChange]);
   function goToPage(next: number) {
     focusTarget.current = "friend-meals";
     setPage(next);
