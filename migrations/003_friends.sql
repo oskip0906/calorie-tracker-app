@@ -16,6 +16,9 @@ CREATE TABLE api.friend_pairs (
     sender text NOT NULL REFERENCES api.profiles,
     recipient text NOT NULL REFERENCES api.profiles,
     state text NOT NULL CHECK (state IN ('pending','friends','blocked')),
+    -- Keep the name the blocker saw, even when the peer has no active name.
+    blocked_name text REFERENCES api.friend_names(name),
+    CHECK ((state = 'blocked') = (blocked_name IS NOT NULL)),
     CHECK (sender <> recipient)
 );
 CREATE UNIQUE INDEX one_pair ON api.friend_pairs(least(sender,recipient),greatest(sender,recipient));
@@ -76,11 +79,38 @@ CREATE POLICY mutual ON api.friend_entries FOR SELECT TO ah_calorie_tracker
 
 -- Separate membership marker so a journal trigger (including agent saves)
 -- never needs to inspect usernames or the graph.
-CREATE TABLE api.friend_members (member text PRIMARY KEY REFERENCES api.profiles);
+-- The version binds confirmation to one enrollment AND name. Never reuse
+-- a version, even when the same person reclaims the exact same username.
+CREATE TABLE api.friend_members (
+    member text PRIMARY KEY REFERENCES api.profiles,
+    version uuid NOT NULL DEFAULT gen_random_uuid()
+);
 CREATE POLICY enrolled ON api.friend_members FOR SELECT TO ah_calorie_tracker
-    USING (member = (SELECT auth.subject()) AND pg_trigger_depth() > 0);
+    USING (member = (SELECT auth.subject()) AND ((SELECT auth.token_digest()) IS NULL OR pg_trigger_depth() > 0));
 CREATE POLICY enroll ON api.friend_members FOR INSERT TO ah_calorie_tracker
     WITH CHECK (member = (SELECT auth.subject()) AND (SELECT auth.token_digest()) IS NULL AND pg_trigger_depth() > 0);
+
+CREATE POLICY rotate ON api.friend_members FOR UPDATE TO ah_calorie_tracker
+    USING (member = (SELECT auth.subject()) AND (SELECT auth.token_digest()) IS NULL AND pg_trigger_depth() > 0);
+CREATE POLICY leave_friends ON api.friend_members FOR DELETE TO ah_calorie_tracker
+    USING (member = (SELECT auth.subject()) AND (SELECT auth.token_digest()) IS NULL);
+
+-- The disconnect transaction already holds the graph lock. Wait for journal
+-- writers (including agents) on the same profile lock as enrollment. The
+-- subsequent statements see their commits. Later writers see no membership.
+-- Pair deletion drains authorized history readers before removing copies.
+CREATE FUNCTION api.friend_leave() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+BEGIN
+    PERFORM FROM api.profiles WHERE user_id = OLD.member FOR UPDATE;
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+    DELETE FROM api.friend_pairs WHERE OLD.member IN (sender,recipient) AND state <> 'blocked';
+    UPDATE api.friend_names SET zone = NULL WHERE member = OLD.member AND zone IS NOT NULL;
+    DELETE FROM api.friend_entries WHERE publisher = OLD.member;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION api.friend_leave() FROM PUBLIC;
+CREATE TRIGGER friend_leave AFTER DELETE ON api.friend_members FOR EACH ROW EXECUTE FUNCTION api.friend_leave();
 
 CREATE FUNCTION api.friend_items(items jsonb) RETURNS jsonb
 LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -135,10 +165,16 @@ DECLARE
     peer text;
     z text;
 BEGIN
-    IF me IS NULL OR auth.token_digest() IS NOT NULL OR NEW.actor IS DISTINCT FROM me
-        OR api.friend_allowed(me,me,a->'audience') IS NOT TRUE THEN
+    IF me IS NULL OR auth.token_digest() IS NOT NULL OR NEW.actor IS DISTINCT FROM me THEN
         RAISE insufficient_privilege;
     END IF;
+    -- Reject invalid direct SQL parameters before graph contention, profile
+    -- locks or backfill. JSON booleans such as true also stringify as handles.
+    IF NEW.kind IN ('username','request') AND
+        (jsonb_typeof(a->'name') IS DISTINCT FROM 'string' OR handle !~ '^[a-z][a-z0-9_]{2,23}$') THEN
+        RAISE check_violation;
+    END IF;
+    IF api.friend_allowed(me,me,a->'audience') IS NOT TRUE THEN RAISE insufficient_privilege; END IF;
     -- Serialize sparse graph changes, including opposite requests and renames.
     -- The journal never takes this lock.
     PERFORM pg_advisory_xact_lock(693003);
@@ -159,11 +195,12 @@ BEGIN
             -- one-time backfill against concurrent deletes without a delete hook.
             SELECT timezone INTO STRICT z FROM api.profiles WHERE user_id = me FOR UPDATE;
             IF current_name IS NULL THEN
-                INSERT INTO api.friend_members VALUES(me);
+                INSERT INTO api.friend_members(member) VALUES(me);
                 INSERT INTO api.friend_entries(source,publisher,occurred_at,items,kcal,goal)
                 SELECT id,me,occurred_at,CASE WHEN daily_goal_kcal IS NULL THEN api.friend_items(items) END,
                     total_kcal,daily_goal_kcal FROM api.meals WHERE user_id = me FOR KEY SHARE;
             ELSE
+                UPDATE api.friend_members SET version = gen_random_uuid() WHERE member = me;
                 DELETE FROM api.friend_pairs WHERE state = 'pending' AND me IN (sender,recipient);
                 UPDATE api.friend_names SET zone = NULL WHERE member = me AND zone IS NOT NULL;
             END IF;
@@ -183,6 +220,8 @@ BEGIN
         IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
     ELSIF NEW.kind = 'block' THEN
         UPDATE api.friend_pairs SET state = 'blocked', id = gen_random_uuid(), sender = me,
+            blocked_name = (SELECT name FROM api.friend_names
+                WHERE member = CASE WHEN sender = me THEN recipient ELSE sender END AND zone IS NOT NULL),
             recipient = CASE WHEN sender = me THEN recipient ELSE sender END
         WHERE id = (a->>'id')::uuid AND me IN (sender,recipient) AND state <> 'blocked'
             AND api.friend_allowed(sender,recipient,a->'audience');

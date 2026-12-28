@@ -55,7 +55,7 @@ export function createFriends(config: Settings, gateway: Gateway) {
     if (!parsed.success) return reply(400, "invalid");
     const input = parsed.data;
     const kind = name.slice("friend_".length);
-    const closing = ["remove", "withdraw", "decline", "block"].includes(kind);
+    const closing = ["remove", "withdraw", "decline", "block", "leave"].includes(kind);
     if (mode === "revoke" && !closing && name !== "friends_list") return missing;
     if (pending >= 24 && !closing) return limited;
     if (pending >= 32) return limited;
@@ -124,11 +124,16 @@ export function createFriends(config: Settings, gateway: Gateway) {
       }
       if (!("operation_id" in input)) return missing;
       const disconnect = async () => {
-        if (!("id" in input)) return missing;
-        const [, removed] = await tx(friendSql.disconnect, [], [input.id, scope, kind]);
-        return removed?.rowCount === 1 ? ok({ ok: true }) : missing;
+        const [, pair, member] = await tx(
+          friendSql.disconnect,
+          [],
+          ["id" in input ? input.id : null, scope, kind],
+          ["membership" in input ? input.membership : null, scope, kind],
+        );
+        if (kind === "leave") return member?.rowCount === 1 ? ok({ ok: true }) : stale;
+        return pair?.rowCount === 1 ? ok({ ok: true }) : missing;
       };
-      if (["remove", "withdraw", "decline", "unblock"].includes(kind)) return await disconnect();
+      if (["remove", "withdraw", "decline", "unblock", "leave"].includes(kind)) return await disconnect();
       const { operation_id, ...args } = input;
       try {
         const [write] = await tx(friendSql.action, [
